@@ -11,6 +11,8 @@ and fails if it is missing or empty.
 
 ### Command line
 
+- A RAM payload carries `sfdisk` at `/usr/sbin/sfdisk` where orchard's tools
+  have it: BusyBox's `fdisk` writes no GPT.
 - The USB port reset on Linux also follows checkra1n and gaster (the iBSS
   route): where the device drops off USB after the exploit and stays away,
   its port is switched off and on again, as with palera1n. checkra1n's start

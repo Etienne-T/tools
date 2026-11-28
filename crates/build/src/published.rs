@@ -11,7 +11,7 @@
 //! asset, checks it and uses it. Any other key, no network, or
 //! `ORCHARD_PUBLISHED=off` (`ORCHARD_KERNEL=local` for kernels only): it is
 //! built here.
-use crate::components::TOOLS;
+use crate::components::{OPTIONAL_TOOLS, TOOLS};
 use crate::platform::descriptor;
 use crate::{json, recipes, Build, RELEASES};
 use orchard_cache::component::Key;
@@ -278,6 +278,13 @@ pub fn tools(build: &Build) -> Result<Option<PathBuf>> {
                     ));
                 }
                 std::fs::rename(&tool, stage.join(name)).context(tool.display())?;
+            }
+            // Tools a newer orchard adds, where the published ones have them.
+            for name in OPTIONAL_TOOLS {
+                let tool = unpacked.path().join(name);
+                if tool.is_file() {
+                    std::fs::rename(&tool, stage.join(name)).context(tool.display())?;
+                }
             }
             Ok(())
         },

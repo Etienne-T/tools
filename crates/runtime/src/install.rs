@@ -570,6 +570,23 @@ mod tests {
         assert_eq!(layout.outside[1].filesystem, "ext4");
     }
 
+    /// A disk whose APFS container was deleted by hand: nothing is iPadOS's,
+    /// the whole disk is room for the system, and nothing is there to erase.
+    #[test]
+    fn flow_layout_of_a_disk_without_ipados_is_all_room() {
+        let gpt = Gpt::from_inspect(&json!({
+            "disk": {"path": "/dev/nvme0n1", "sector": 4096, "bytes": 128_000_000_000u64, "table_sha256": "t"},
+            "partitions": [],
+            "free": [{"start": 6, "blocks": 31_249_989}]
+        }))
+        .unwrap();
+        let layout = flow_layout(&gpt);
+        assert_eq!((layout.total_gb, layout.ipados_gb, layout.outside.len()), (128, 0, 0));
+        assert_eq!(layout.outside_bytes, 128_000_000_000);
+        assert!(layout.has_room());
+        assert!(install_plan::choose(&gpt).is_ok());
+    }
+
     #[test]
     fn uuids_are_version_4() {
         let u = uuid4();

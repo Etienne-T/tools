@@ -608,6 +608,38 @@ mod tests {
         assert_eq!(p["root"]["start"].as_u64().unwrap() % (MIB / SECTOR), 0, "aligned");
     }
 
+    /// A disk whose APFS container was deleted by hand: an empty table is
+    /// free from its first usable block to its last, and the system takes
+    /// all of it.
+    #[test]
+    fn a_disk_without_apples_container_is_installed_from_its_first_block() {
+        let l = layout(vec![], vec![Free { start: 6, blocks: 128 * G - 12 }]);
+        let t = choose(&l).unwrap();
+        let align = MIB / SECTOR;
+        assert_eq!((&t.kind, t.start, t.creates_boot), (&Kind::Free, align, true));
+        assert_eq!(t.start + t.blocks, (128 * G - 6) / align * align);
+        let p = make(&l, &t).unwrap();
+        assert_eq!((&p["remove"], &p["boot"]["create"], &p["boot"]["start"]), (&Value::Null, &json!(true), &json!(align)));
+        assert_eq!(p["root"]["start"].as_u64().unwrap() + p["root"]["blocks"].as_u64().unwrap(), t.start + t.blocks);
+    }
+
+    /// The container deleted after an install beside it: ours are still
+    /// there, and whichever target is taken keeps the one boot partition.
+    #[test]
+    fn a_disk_with_only_our_partitions_keeps_its_boot_partition() {
+        let l = layout(
+            vec![part(2, 64 * G + 6, G, XBOOTLDR), part(3, 65 * G + 6, 63 * G - 12, ROOT_ARM64)],
+            vec![Free { start: 6, blocks: 64 * G }],
+        );
+        let all = targets(&l).unwrap();
+        assert_eq!(all.len(), 2);
+        assert!(all.iter().all(|t| !t.creates_boot));
+        for t in &all {
+            assert_eq!(make(&l, t).unwrap()["boot"], json!({"create": false, "partuuid": "p2", "number": 2}));
+        }
+        assert_eq!(choose(&l).unwrap().kind, Kind::Free);
+    }
+
     #[test]
     fn reinstall_replaces_the_root_and_reuses_boot() {
         let l = layout(
