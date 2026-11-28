@@ -24,6 +24,12 @@ pub enum ToolArg<'a> {
     File(usize),
 }
 
+/// The worker ends with exit status 3 once the device takes no request any
+/// more during an entry: it has left DFU mode.
+fn left_dfu(message: &str) -> bool {
+    message.ends_with("tool exited with exit status: 3")
+}
+
 /// An outside tool and what it is run with. The entry that uses the tool
 /// decides all of it; the host writes the files out and runs the tool.
 pub struct Tool<'a> {
@@ -229,7 +235,11 @@ impl Connect for orchard_usb::Host {
             dir: &worker.dir,
         };
         orchard_cache::runlog::hide(ecid);
-        let reply = tool::reply(&tool, timeout, data.len(), bags.is_none(), inherit)?;
+        let reply = tool::reply(&tool, timeout, data.len(), bags.is_none(), inherit).map_err(|e| match left_dfu(&e.message) {
+            true => orchard_cache::Error::new(orchard_cache::Code::Io, "the device left DFU mode while gaster was entering the boot ROM")
+                .hint("it starts normally now; DFU mode again, entered from recovery mode, starts over"),
+            false => e,
+        })?;
         Ok(reply.as_chunks::<48>().0.to_vec())
     }
     fn dfu(&mut self, device: &Device) -> Result<Box<dyn DfuMode>, Error> {

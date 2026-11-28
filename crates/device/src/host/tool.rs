@@ -364,6 +364,18 @@ mod tests {
         run(&mut sh("exit 0", &[]), LIMIT).unwrap();
     }
 
+    /// The worker's exit status for a device that left DFU mode is told
+    /// from any other failure.
+    #[test]
+    fn exit_status_3_is_a_device_that_left_dfu_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = |executable| Tool { name: "gaster", executable, args: &[], files: &[], dir: dir.path() };
+        let left = reply(&tool(b"#!/bin/sh\nexit 3\n"), LIMIT, 5, false, &|_| Ok(())).unwrap_err();
+        assert!(super::super::left_dfu(&left.message), "{}", left.message);
+        let other = reply(&tool(b"#!/bin/sh\nexit 1\n"), LIMIT, 5, false, &|_| Ok(())).unwrap_err();
+        assert!(!super::super::left_dfu(&other.message), "{}", other.message);
+    }
+
     #[test]
     fn a_failing_exit_is_an_error() {
         let error = run(&mut sh("exit 7", &[]), LIMIT).unwrap_err();
