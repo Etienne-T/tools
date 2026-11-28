@@ -11,6 +11,10 @@ and fails if it is missing or empty.
 
 ### Command line
 
+- The USB port reset on Linux also follows checkra1n and gaster (the iBSS
+  route): where the device drops off USB after the exploit and stays away,
+  its port is switched off and on again, as with palera1n. checkra1n's start
+  for `resize --checkra1n` keeps the other CPU cores busy with `--busy-cpu`.
 - Firmware recipes can extract the A7's GPU firmware: step
   `agx-g3-ldr-from-kernelcache@1` takes AGXFirmwareKextG3's META LDR from an
   iOS 12 kernelcache, found as the A8's is (the A7 boards' recipes in orchard

@@ -70,7 +70,16 @@ fn start_ios(executor: &Executor) -> Result<String> {
     let checkra1n = executor.palera1n(pin, release)?;
     let (log, log_path) = executor.log_file("checkra1n")?;
     let mut command = Command::new(&checkra1n);
-    command.arg("--cli").stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
+    // -v: it says when the device drops off after the exploit, which the
+    // USB port reset goes by.
+    command.args(["--cli", "-v"]).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
+    // Resolved while the device is in DFU mode: its node goes away after.
+    let reset_off = crate::flags::port_reset().is_some_and(|w| w.is_zero());
+    let in_dfu: Vec<_> = orchard_usb::list().map(|all| all.into_iter().filter(|d| d.mode == orchard_usb::Mode::Dfu).collect()).unwrap_or_default();
+    let replug = match in_dfu.as_slice() {
+        [device] if !reset_off => crate::replug::port_control(&device.location, Path::new("/sys/bus/usb/devices")).map(|c| crate::replug::Watcher::start(log_path.clone(), c)),
+        _ => None,
+    };
     // "Keep CPU cores busy": checkra1n on a core of its own, the others
     // busy, as for every tool that enters through DFU mode.
     let busy = crate::busy::plan().map(|(core, others)| {
@@ -99,6 +108,9 @@ fn start_ios(executor: &Executor) -> Result<String> {
     let _ = child.wait();
     if let Some(busy) = busy {
         busy.finish();
+    }
+    if let Some(replug) = replug {
+        replug.finish();
     }
     outcome
 }

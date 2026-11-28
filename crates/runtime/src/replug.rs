@@ -1,4 +1,5 @@
-//! Following the device after checkm8, from palera1n's log: whether it came
+//! Following the device after checkm8, from the tool's log (palera1n's and
+//! checkra1n's, which say it in the same words, and gaster's): whether it came
 //! back, and (Linux) resetting its USB port when it does not (orchard's
 //! `apple/replug.py`, from OrchardLinux/cli#11). The replug dialog
 //! (chain.rs) uses the same reading and timing.
@@ -129,25 +130,61 @@ fn step(text: &str) {
     orchard_cache::runlog::line("orchard", text);
 }
 
-/// Watches palera1n's log until stopped; resets the port when the device
-/// dropped after checkm8 and did not come back. Returns the number of resets.
-/// The port is always enabled again.
+// gaster looks for the device anew after each of its stages.
+const GASTER_WAITING: &str = "Waiting for the USB handle";
+const GASTER_FOUND: &str = "Found the USB handle";
+
+/// Whether gaster, by what it said in `log` from byte `from` on, is looking
+/// for the device and has not found it.
+pub(crate) fn gaster_waiting(log: &Path, from: u64) -> bool {
+    let Ok(bytes) = std::fs::read(log) else { return false };
+    let text = String::from_utf8_lossy(bytes.get(from as usize..).unwrap_or_default()).into_owned();
+    match (text.rfind(GASTER_WAITING), text.rfind(GASTER_FOUND)) {
+        (Some(waiting), Some(found)) => waiting > found,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
+/// Watches palera1n's or checkra1n's log until stopped; resets the port when
+/// the device dropped after checkm8 and did not come back. Returns the
+/// number of resets. The port is always enabled again.
 pub fn watch(log: &Path, control: &Path, stop: &AtomicBool, timing: Timing) -> u32 {
     if let Ok(mut n) = NOTES.lock() {
         n.clear();
     }
+    watch_with(&|| dropped(log, timing), &|| returned(log), control, stop, timing)
+}
+
+/// The same for gaster, whose lines are in the run log `log` from byte
+/// `from` on: every time it looks for the device and does not find it.
+pub fn watch_gaster(log: &Path, mut from: u64, control: &Path, stop: &AtomicBool, timing: Timing) -> u32 {
+    if let Ok(mut n) = NOTES.lock() {
+        n.clear();
+    }
+    let mut resets = 0;
+    while !stop.load(Ordering::Relaxed) {
+        resets += watch_with(&|| gaster_waiting(log, from).then_some(timing.settle), &|| !gaster_waiting(log, from), control, stop, timing);
+        from = std::fs::metadata(log).map_or(from, |m| m.len());
+    }
+    resets
+}
+
+/// One drop: waits for `dropped` to say the device is gone (and how long to
+/// give it), then for `returned`, resetting the port when it stays away.
+fn watch_with(dropped: &dyn Fn() -> Option<Duration>, returned: &dyn Fn() -> bool, control: &Path, stop: &AtomicBool, timing: Timing) -> u32 {
     let settle = loop {
         if stop.load(Ordering::Relaxed) {
             return 0;
         }
-        if let Some(settle) = dropped(log, timing) {
+        if let Some(settle) = dropped() {
             break settle;
         }
         std::thread::sleep(Duration::from_millis(100));
     };
     let since = Instant::now();
     step(&format!("USB port reset: the device dropped after the exploit; waiting {:.1} s for it to come back", settle.as_secs_f64()));
-    if await_until(stop, settle, || returned(log)) {
+    if await_until(stop, settle, returned) {
         step(&format!("USB port reset: not needed, the device came back by itself after {:.1} s", since.elapsed().as_secs_f64()));
         return 0;
     }
@@ -168,7 +205,7 @@ pub fn watch(log: &Path, control: &Path, stop: &AtomicBool, timing: Timing) -> u
         resets += 1;
         note(&format!("USB port reset by the installer ({resets})"));
         step(&format!("USB port reset {resets}: {} off and on again, {:.1} s after the device dropped", control.display(), since.elapsed().as_secs_f64()));
-        if await_until(stop, timing.wait, || returned(log)) {
+        if await_until(stop, timing.wait, returned) {
             step(&format!("USB port reset {resets}: the device came back, {:.1} s after it dropped", since.elapsed().as_secs_f64()));
             return resets;
         }
@@ -192,6 +229,19 @@ impl Watcher {
         let (flag, finished) = (stop.clone(), done.clone());
         let thread = std::thread::spawn(move || {
             let resets = watch(&log, &control, &flag, timing());
+            finished.store(true, Ordering::Relaxed);
+            resets
+        });
+        Watcher { stop, thread, done }
+    }
+
+    /// Beside gaster, whose lines are in the run log `log` from `from` on.
+    pub fn start_gaster(log: PathBuf, from: u64, control: PathBuf) -> Watcher {
+        let stop = Arc::new(AtomicBool::new(false));
+        let done = Arc::new(AtomicBool::new(false));
+        let (flag, finished) = (stop.clone(), done.clone());
+        let thread = std::thread::spawn(move || {
+            let resets = watch_gaster(&log, from, &control, &flag, timing());
             finished.store(true, Ordering::Relaxed);
             resets
         });
@@ -222,6 +272,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn gaster_is_followed_each_time_it_looks_for_the_device() {
+        let d = dir("gaster");
+        let (log, control) = (d.join("log"), d.join("disable"));
+        std::fs::write(&control, "0").unwrap();
+        // Earlier lines of the run log are not this run's.
+        let before = "[gaster] [libusb] Waiting for the USB handle with VID: 0x5AC, PID: 0x1227\n";
+        std::fs::write(&log, before).unwrap();
+        let from = before.len() as u64;
+        assert!(!gaster_waiting(&log, from));
+        let found = format!("{before}[gaster] [libusb] Waiting for the USB handle with VID: 0x5AC, PID: 0x1227\n[gaster] Found the USB handle.\n[gaster] Stage: RESET\n");
+        std::fs::write(&log, &found).unwrap();
+        assert!(!gaster_waiting(&log, from));
+        // It looks again and the device stays away: the port is reset.
+        std::fs::write(&log, format!("{found}[gaster] [libusb] Waiting for the USB handle with VID: 0x5AC, PID: 0x1227\n")).unwrap();
+        assert!(gaster_waiting(&log, from));
+        let stop = AtomicBool::new(false);
+        let resets = std::thread::scope(|scope| {
+            let watching = scope.spawn(|| watch_gaster(&log, from, &control, &stop, FAST));
+            std::thread::sleep(Duration::from_millis(1500));
+            stop.store(true, Ordering::Relaxed);
+            watching.join().unwrap()
+        });
+        assert_eq!(resets, FAST.attempts);
+        assert_eq!(std::fs::read_to_string(&control).unwrap(), "0", "the port is on again");
     }
 
     #[test]

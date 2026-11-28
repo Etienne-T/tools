@@ -278,9 +278,7 @@ fn run_tool(executor: &Executor, session: &mut Session<Host>, from: Mode, name: 
         orchard_cache::runlog::hide(ecid);
     }
     // Resolved while the device is present: its sysfs node goes away after checkm8.
-    // checkra1n is not helped by the port reset (orchard's Python CLI runs
-    // it without).
-    let control = (from == Mode::Dfu && name == "palera1n")
+    let control = (from == Mode::Dfu)
         .then(|| crate::replug::port_control(&location, std::path::Path::new("/sys/bus/usb/devices")))
         .flatten();
     let (log, log_path) = executor.log_file(name)?;
@@ -288,7 +286,7 @@ fn run_tool(executor: &Executor, session: &mut Session<Host>, from: Mode, name: 
     let reset_off = crate::flags::port_reset().is_some_and(|w| w.is_zero());
     let shown: Vec<String> = args.iter().map(|a| std::path::Path::new(a).file_name().map_or_else(|| a.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned())).collect();
     step(&format!("Starting {label} {} on the device at {location} ({from:?} mode), limit {seconds} s", shown.join(" ")));
-    if from == Mode::Dfu && name == "palera1n" {
+    if from == Mode::Dfu {
         step(&match (&control, reset_off) {
             (Some(_), true) => "USB port reset: switched off (ORCHARD_PORT_RESET_SECONDS=0)".to_owned(),
             (Some(_), false) => format!("USB port reset: ready, {:.1} s after the device drops if it is not back", crate::replug::timing().settle.as_secs_f64()),
