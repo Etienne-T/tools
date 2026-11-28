@@ -215,6 +215,8 @@ impl Tween {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum DialogKind {
     Skip,
+    /// "Why sign in with an Apple ID?" (7.2).
+    WhySignIn,
     /// The Options (2.4, 10.3).
     Options,
     Trouble,
@@ -306,6 +308,12 @@ pub struct Installer {
     pub copied_at: Option<Instant>,
     /// The account form's fields (3.2): password, repeat, PIN, repeat.
     pub inputs: Option<[gpui::Entity<input::TextInput>; 4]>,
+    /// The Apple sign-in's fields (7.1): the Apple ID and its password; and
+    /// the code's (7.4). Each exists while its screen shows.
+    pub sign_in: Option<[gpui::Entity<input::TextInput>; 2]>,
+    pub sign_in_code: Option<gpui::Entity<input::TextInput>>,
+    /// "Why is this necessary?" is open (7.2).
+    pub why_sign_in: bool,
     /// The account user the release creates.
     pub username: SharedString,
     /// The storage layout last shown, for the screens after the split.
@@ -471,6 +479,43 @@ impl Installer {
         self.ssh_chosen = account.ssh;
         if typed != *account {
             self.send(Event::EditAccount(typed));
+        }
+    }
+
+    /// The Apple sign-in (7.1) and its code (7.4): the fields exist while
+    /// their screen shows, and what is typed goes to the flow.
+    fn sync_sign_in(&mut self, cx: &mut Context<Self>) {
+        let field = |cx: &mut Context<Self>, mask| {
+            let input = cx.new(|cx| input::TextInput::new(cx, "", mask, None));
+            cx.observe(&input, |_, _, cx| cx.notify()).detach();
+            input
+        };
+        match &self.flow.state {
+            orchard_flow::State::HelperSignIn { apple_id, password, .. } => {
+                self.sign_in_code = None;
+                if self.sign_in.is_none() {
+                    self.sign_in = Some([field(cx, false), field(cx, true)]);
+                }
+                let typed: Vec<String> = self.sign_in.as_ref().unwrap().iter().map(|i| i.read(cx).text().to_string()).collect();
+                if typed[0] != *apple_id || typed[1] != *password {
+                    self.send(Event::EditSignIn { apple_id: typed[0].clone(), password: typed[1].clone() });
+                }
+            }
+            orchard_flow::State::HelperCode { code, .. } => {
+                self.sign_in = None;
+                if self.sign_in_code.is_none() {
+                    self.sign_in_code = Some(field(cx, false));
+                }
+                let typed = self.sign_in_code.as_ref().unwrap().read(cx).text().to_string();
+                if typed != *code {
+                    self.send(Event::EditCode(typed));
+                }
+            }
+            _ => {
+                self.sign_in = None;
+                self.sign_in_code = None;
+                self.why_sign_in = false;
+            }
         }
     }
 
@@ -701,6 +746,7 @@ impl Installer {
             window.focus(&self.root_focus);
         }
         self.sync_account(window, cx);
+        self.sync_sign_in(cx);
         self.slider_ring = keyboard() && self.slider_focus.is_focused(window);
         match &self.flow.state {
             orchard_flow::State::ChooseSplit { omarchy_gb, .. } => {
@@ -1044,6 +1090,9 @@ pub fn run(app: Kind) {
                     details_info: false,
                     copied_at: None,
                     inputs: None,
+                    sign_in: None,
+                    sign_in_code: None,
+                    why_sign_in: false,
                     username: username.clone(),
                     layout: None,
                     since: Instant::now(),

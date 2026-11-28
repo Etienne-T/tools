@@ -692,6 +692,7 @@ pub fn overlay(installer: &Installer, cx: &mut Context<Installer>) -> Option<Any
         crate::DialogKind::SshInfo => crate::install_screens::ssh_dialog(installer, &focus, cx),
         crate::DialogKind::Details => crate::details::dialog(installer, &focus, cx),
         crate::DialogKind::Skip => skip_dialog(&focus, cx),
+        crate::DialogKind::WhySignIn => crate::install_screens::why_sign_in_dialog(installer, &focus, cx),
         crate::DialogKind::Options => options_dialog(installer, &focus, cx),
         crate::DialogKind::Replug => crate::install_screens::replug_dialog(),
         crate::DialogKind::SplitErase => {
@@ -757,6 +758,9 @@ fn with_default_on_enter(dialog: Div, cx: &mut Context<Installer>) -> Div {
         } else if this.options_open.is_some() {
             this.options_open = None;
             cx.notify();
+        } else if this.why_sign_in {
+            this.why_sign_in = false;
+            cx.notify();
         } else if matches!(this.flow.state, State::Found { confirm_skip: true, .. }) {
             this.send(Event::CancelSkip);
         } else if matches!(this.flow.state, State::ConfirmErase { .. }) || this.flow.confirming_split {
@@ -784,6 +788,8 @@ pub fn open_dialog(installer: &Installer) -> Option<crate::DialogKind> {
         Some(crate::DialogKind::Trouble)
     } else if installer.options_open.is_some() {
         Some(crate::DialogKind::Options)
+    } else if installer.why_sign_in {
+        Some(crate::DialogKind::WhySignIn)
     } else if installer.ssh_info {
         Some(crate::DialogKind::SshInfo)
     } else if installer.details_info {

@@ -687,7 +687,7 @@ fn helper_installing() -> Div {
 
 /// 7.1 to 7.5: the Apple sign-in and its code. `problem`: Apple's answer
 /// to the last try.
-fn helper_sign_in(code: bool, problem: Option<&str>, busy: bool, cx: &mut Context<Installer>) -> Div {
+fn helper_sign_in(installer: &Installer, code: bool, problem: Option<&str>, busy: bool, cx: &mut Context<Installer>) -> Div {
     let subtitle = if code {
         "Enter the code Apple sent to your devices."
     } else {
@@ -697,7 +697,58 @@ fn helper_sign_in(code: bool, problem: Option<&str>, busy: bool, cx: &mut Contex
     if let Some(problem) = problem {
         head = head.child(div().w_full().text_size(px(13.)).line_height(px(19.)).text_color(c(AMBER)).child(problem.to_owned()));
     }
-    column().child(head).child(actions().child(gated("sign-in", if code { "Continue" } else { "Sign in" }, !busy, Event::Continue, cx)))
+    let row = |label: &'static str, value: gpui::AnyElement, first: bool| {
+        let mut r = div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(12.))
+            .px(px(16.))
+            .py(px(12.))
+            .child(div().w(px(130.)).flex_none().text_size(px(14.)).text_color(c(TEXT)).child(label))
+            .child(div().flex_1().child(value));
+        if !first {
+            r = r.border_t_1().border_color(c(PANEL_LINE));
+        }
+        r
+    };
+    let mut form = div().w_full().flex().flex_col().bg(c(PANEL)).border_1().border_color(c(PANEL_LINE));
+    let mut ready = false;
+    if code {
+        if let Some(field) = installer.sign_in_code.clone() {
+            ready = !field.read(cx).text().is_empty();
+            form = form.child(row("Verification code", field.into_any_element(), true));
+        }
+    } else if let Some([apple_id, password]) = installer.sign_in.clone() {
+        ready = !apple_id.read(cx).text().is_empty() && !password.read(cx).text().is_empty();
+        form = form.child(row("Apple ID", apple_id.into_any_element(), true)).child(row("Password", password.into_any_element(), false));
+    }
+    let mut buttons = actions().child(gated("sign-in", if code { "Continue" } else { "Sign in" }, ready && !busy, Event::Continue, cx));
+    if !code {
+        let why = pressable(crate::screens::link("why-sign-in"), crate::screens::link_ring, cx, |this, _, cx| {
+            this.why_sign_in = true;
+            cx.notify();
+        })
+        .py(px(4.))
+        .child(div().text_size(px(14.)).text_color(c(MUTED)).child("Why is this necessary?"));
+        buttons = buttons.child(div().ml(px(16.)).child(why));
+    }
+    column().gap(px(22.)).child(head).child(form).child(buttons)
+}
+
+/// 7.2: what the Apple ID is for.
+pub fn why_sign_in_dialog(_installer: &Installer, focus: &gpui::FocusHandle, cx: &mut Context<Installer>) -> Div {
+    crate::screens::dialog(480.)
+        .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).text_color(c(TITLE)).child("Why sign in with an Apple ID?"))
+        .child(crate::screens::paragraph(orchard_flow::for_device(
+            "iPadOS only opens apps that are signed. Apple lets you sign apps for your own devices with your Apple ID, for free. The installer uses it to sign the helper app for this iPad.",
+        )))
+        .child(crate::screens::paragraph("Your Apple ID, password and code go only to Apple. With a free Apple ID the signature lasts 7 days."))
+        .child(div().w_full().flex().flex_row().justify_end().pt(px(4.)).child(crate::screens::dialog_button("why-ok", "OK", true, Some(focus), cx, |this, cx| {
+            this.why_sign_in = false;
+            cx.notify();
+        })))
 }
 
 /// 7.7: signing or installing the helper app failed, with why.
@@ -1162,8 +1213,8 @@ pub fn text_column(installer: &mut Installer, cx: &mut Context<Installer>) -> Op
         // The restart out of recovery mode has no log to show.
         State::Restarting { slow, .. } => starting_ipad(installer, *slow, false, cx).into_any_element(),
         State::HelperInstalling { .. } => helper_installing().into_any_element(),
-        State::HelperSignIn { problem, busy, .. } => helper_sign_in(false, problem.as_deref(), *busy, cx).into_any_element(),
-        State::HelperCode { problem, busy, .. } => helper_sign_in(true, problem.as_deref(), *busy, cx).into_any_element(),
+        State::HelperSignIn { problem, busy, .. } => helper_sign_in(installer, false, problem.as_deref(), *busy, cx).into_any_element(),
+        State::HelperCode { problem, busy, .. } => helper_sign_in(installer, true, problem.as_deref(), *busy, cx).into_any_element(),
         State::HelperInstallFailed { reason, .. } => helper_failed(reason, cx).into_any_element(),
         State::HelperSteps { .. } => helper_steps().into_any_element(),
         State::WaitPwned { device, failed, .. } => wait_pwned(device, *failed, cx).into_any_element(),
