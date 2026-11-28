@@ -96,6 +96,33 @@ pub fn devices(socket: &Path) -> Result<Vec<Device>> {
     Ok(out)
 }
 
+/// This program's input and output piped to `port` on the device `udid`,
+/// until either side closes: what `ssh` runs as its ProxyCommand to reach a
+/// device over the cable (`PROGRAM usbmux-proxy PORT UDID`).
+pub fn proxy(port: u16, udid: &str) -> Result<()> {
+    let stream = connect(Path::new(SOCKET), udid, port).map_err(|e| e.context("connecting to the device"))?;
+    let mut to_device = stream.try_clone().map_err(|e| Error::from(e).context("sharing the connection"))?;
+    let mut from_device = stream;
+    std::thread::spawn(move || {
+        let mut buffer = [0u8; 65536];
+        let mut stdin = std::io::stdin().lock();
+        while let Ok(n @ 1..) = stdin.read(&mut buffer) {
+            if to_device.write_all(&buffer[..n]).is_err() {
+                break;
+            }
+        }
+        let _ = to_device.shutdown(std::net::Shutdown::Write);
+    });
+    let mut buffer = [0u8; 65536];
+    let mut stdout = std::io::stdout().lock();
+    while let Ok(n @ 1..) = from_device.read(&mut buffer) {
+        if stdout.write_all(&buffer[..n]).and_then(|()| stdout.flush()).is_err() {
+            break;
+        }
+    }
+    Ok(())
+}
+
 /// What this computer and the device agreed on when the user tapped Trust:
 /// usbmuxd keeps it, by the device's UDID. Without one the device has not
 /// trusted this computer.

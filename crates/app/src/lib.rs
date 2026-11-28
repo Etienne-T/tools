@@ -953,6 +953,17 @@ pub static STAMP: std::sync::OnceLock<Option<orchard_runtime::stamp::Stamp>> = s
 
 /// Runs the window for this program until it quits.
 pub fn run(app: Kind) {
+    // As ssh's ProxyCommand (the checkra1n helper's session): the cable's
+    // connection on this program's input and output, and nothing else.
+    let args: Vec<String> = std::env::args().collect();
+    if let [_, command, port, udid] = args.as_slice() {
+        if command == "usbmux-proxy" {
+            if let Ok(port) = port.parse() {
+                let _ = orchard_runtime::usbmux::proxy(port, udid);
+            }
+            std::process::exit(0);
+        }
+    }
     if std::env::args().any(|a| a == "--version") {
         println!("{}", env!("CARGO_PKG_VERSION"));
         return;

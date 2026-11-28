@@ -159,6 +159,7 @@ pub fn start(options: Options, observer: impl Observer) -> Result<Handle> {
         udids: Default::default(),
         app_options: orchard_flow::Options::default(),
         login: Default::default(),
+        checkra1n: Default::default(),
         executor,
         events: tx,
         observer,
@@ -229,6 +230,8 @@ struct Driver<O: Observer> {
     app_options: orchard_flow::Options,
     /// An Apple sign-in that waits for its code.
     login: std::sync::Arc<std::sync::Mutex<Option<crate::access_dopamine::Login>>>,
+    /// The session of checkra1n's helper, until it is taken off again.
+    checkra1n: std::sync::Arc<std::sync::Mutex<Option<crate::access_checkra1n::Companion>>>,
     observer: O,
 }
 
@@ -320,6 +323,26 @@ impl<O: Observer> Driver<O> {
                 Effect::RestartFromRecovery(id) => crate::recovery_mode::spawn(id, true, self.events.clone()),
                 Effect::BootInstallEnv(_) | Effect::BootIpadosWithOverlay(_) => {
                     self.choose(&next, matches!(effect, Effect::BootInstallEnv(_)));
+                    // checkra1n's helper (iOS 12 to 14): iOS as it starts it,
+                    // and the companion's helper put there for this session.
+                    if matches!(effect, Effect::BootIpadosWithOverlay(_)) && next.helper() == Some(orchard_flow::Helper::Checkra1n) {
+                        let (executor, events, jobs, slot) = (self.executor.clone(), self.events.clone(), self.companion_jobs.clone(), self.checkra1n.clone());
+                        let device = next.state.device().cloned();
+                        std::thread::spawn(move || {
+                            let token = crate::overlay::Identity::random().token_hex();
+                            let started = crate::overlay::Companion::embedded()
+                                .and_then(|companion| crate::access_checkra1n::companion(&executor, &companion.helper, &token, orchard_flow::system_name()));
+                            match (started, device) {
+                                (Ok(session), Some(device)) => {
+                                    let _ = jobs.send(CompanionJob::Attach { udid: session.udid.clone(), device, token });
+                                    *slot.lock().expect("checkra1n") = Some(session);
+                                }
+                                (Ok(_), None) => {}
+                                (Err(e), _) => drop(events.send(Event::ChainFailed(e.to_string()))),
+                            }
+                        });
+                        continue;
+                    }
                     self.executor.run(&effect, next.state.device())
                 }
                 // Work the flow asks for that nothing does yet: the flow
@@ -327,7 +350,14 @@ impl<O: Observer> Driver<O> {
                 // into recovery mode by hand), and the helper app says so.
                 Effect::EnterRecovery(id) => enter_recovery(self.udids.get(&id).cloned(), self.events.clone()),
                 Effect::RemoveHelper(_) => {
-                    self.observer.problem(&format!("not built yet: {effect:?}"));
+                    let slot = self.checkra1n.clone();
+                    std::thread::spawn(move || {
+                        if let Some(session) = slot.lock().expect("checkra1n").take() {
+                            if let Err(e) = session.remove() {
+                                eprintln!("{} checkra1n: the helper stays on the device until the next session: {e}", crate::install::stamp());
+                            }
+                        }
+                    });
                 }
                 // The helper app (Dopamine): signed and installed on a
                 // thread of its own; once it is there, the companion's
@@ -602,6 +632,7 @@ impl<O: Observer> Driver<O> {
                                 // the overlay's.
                                 let token = |udid: &str| match flow.helper() {
                                     Some(orchard_flow::Helper::Dopamine) => crate::helper_app::token(&self.executor, udid),
+                                    Some(orchard_flow::Helper::Checkra1n) => self.checkra1n.lock().expect("checkra1n").as_ref().map(|s| s.token.clone()),
                                     _ => self.executor.companion_token(),
                                 };
                                 if let Some((udid, token)) = udid.and_then(|udid| token(&udid).map(|token| (udid, token))) {

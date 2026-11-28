@@ -227,27 +227,6 @@ impl Report for Installed {
 /// stdin and stdout piped to `port` on the device `udid`, until either side
 /// closes: what `ssh` runs as its ProxyCommand to reach a device over the cable.
 pub fn usbmux_proxy(port: u16, udid: &str) -> Result<Output> {
-    use orchard_runtime::usbmux;
-    use std::io::{Read, Write};
-    let stream = usbmux::connect(std::path::Path::new(usbmux::SOCKET), udid, port).map_err(|e| e.context("connecting to the device"))?;
-    let mut to_device = stream.try_clone().map_err(|e| Error::from(e).context("sharing the connection"))?;
-    let mut from_device = stream;
-    std::thread::spawn(move || {
-        let mut buffer = [0u8; 65536];
-        let mut stdin = std::io::stdin().lock();
-        while let Ok(n @ 1..) = stdin.read(&mut buffer) {
-            if to_device.write_all(&buffer[..n]).is_err() {
-                break;
-            }
-        }
-        let _ = to_device.shutdown(std::net::Shutdown::Write);
-    });
-    let mut buffer = [0u8; 65536];
-    let mut stdout = std::io::stdout().lock();
-    while let Ok(n @ 1..) = from_device.read(&mut buffer) {
-        if stdout.write_all(&buffer[..n]).and_then(|()| stdout.flush()).is_err() {
-            break;
-        }
-    }
+    orchard_runtime::usbmux::proxy(port, udid)?;
     std::process::exit(0)
 }

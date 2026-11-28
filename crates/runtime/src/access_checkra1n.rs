@@ -278,6 +278,51 @@ fn finish(ssh: &Ssh) -> Result<Left> {
     }
 }
 
+/// The installer's companion on a device checkra1n started, for the
+/// window's split: its helper alone, in a folder of its own, taken off
+/// again with [`Companion::remove`]. The window shows what the device would.
+pub struct Companion {
+    ssh: Ssh,
+    pub udid: String,
+    /// The token its helper takes.
+    pub token: String,
+}
+
+const COMPANION: &str = "/private/var/OrchardCompanion";
+
+/// Starts iOS on the device in DFU mode with checkra1n and the companion's
+/// `helper` there, taking `token` and saying `system` for what is installed.
+pub fn companion(executor: &Executor, helper: &[u8], token: &str, system: &str) -> Result<Companion> {
+    let udid = start_ios(executor)?;
+    let ssh = Ssh::open(&udid)?;
+    let (program, pidfile) = (format!("{COMPANION}/orchard-companion"), format!("{COMPANION}/helper.pid"));
+    ssh.must(
+        &format!("if [ -f {pidfile} ]; then kill \"$(cat {pidfile})\" 2>/dev/null; fi; rm -rf {COMPANION}; umask 077; mkdir -p {COMPANION}"),
+        "Preparing the helper's folder",
+        None,
+    )?;
+    ssh.put(helper, &program, 0o755)?;
+    // Detached from the connection, as the resize helper is: a device that
+    // sleeps must not take a running split with it.
+    ssh.must(
+        &format!(
+            "cd /; trap '' HUP; {program} --state-dir {COMPANION} --token {token} --system {} </dev/null >{COMPANION}/helper.out 2>&1 & echo $! > {pidfile}",
+            quote(&system.replace(' ', "%20"))
+        ),
+        "Starting the helper",
+        None,
+    )?;
+    Ok(Companion { ssh, udid, token: token.to_owned() })
+}
+
+impl Companion {
+    /// Stops the helper and removes its folder.
+    pub fn remove(&self) -> Result<()> {
+        let pidfile = format!("{COMPANION}/helper.pid");
+        self.ssh.must(&format!("if [ -f {pidfile} ]; then kill \"$(cat {pidfile})\" 2>/dev/null; fi; rm -rf {COMPANION}"), "Removing the helper", None)
+    }
+}
+
 /// Starts iOS on the device in DFU mode with checkra1n, puts the app there
 /// for one session, and takes it off again once `done` returns: `done`
 /// waits for the person to say they have finished, and is asked again when
