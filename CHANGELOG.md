@@ -77,6 +77,11 @@ and fails if it is missing or empty.
   has its result as the log's last line.
 - By the ibss route the run log shows each stage gaster tries and whether
   it worked; until now gaster said nothing while it entered the boot ROM.
+  A device that leaves DFU mode while gaster enters the boot ROM ends the
+  run at once and says so, instead of after two minutes, and the log shows
+  how gaster's attempts went. `ORCHARD_GASTER_USB_TIMEOUT`,
+  `ORCHARD_GASTER_ABORT_MIN` and `ORCHARD_GASTER_ABORT_MAX` set gaster's
+  timing for a computer where it does not get in.
 
 ### Installer and launcher
 
