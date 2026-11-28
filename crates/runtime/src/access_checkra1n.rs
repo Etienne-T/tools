@@ -69,7 +69,15 @@ fn start_ios(executor: &Executor) -> Result<String> {
     let (pin, release) = crate::flags::checkra1n_pin().ok_or_else(|| Error::new(Code::NotFound, "checkra1n publishes no build for this computer"))?;
     let checkra1n = executor.palera1n(pin, release)?;
     let (log, log_path) = executor.log_file("checkra1n")?;
-    let mut child = Command::new(&checkra1n).arg("--cli").stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log).spawn()?;
+    let mut command = Command::new(&checkra1n);
+    command.arg("--cli").stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
+    // "Keep CPU cores busy": checkra1n on a core of its own, the others
+    // busy, as for every tool that enters through DFU mode.
+    let busy = crate::busy::plan().map(|(core, others)| {
+        crate::busy::pin(&mut command, core);
+        crate::busy::Busy::start(&others)
+    });
+    let mut child = command.spawn()?;
     let until = Instant::now() + BOOT;
     let outcome = loop {
         std::thread::sleep(Duration::from_secs(3));
@@ -89,6 +97,9 @@ fn start_ios(executor: &Executor) -> Result<String> {
     };
     let _ = child.kill();
     let _ = child.wait();
+    if let Some(busy) = busy {
+        busy.finish();
+    }
     outcome
 }
 

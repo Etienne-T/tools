@@ -250,10 +250,11 @@ fn the_options_grey_what_cannot_work_and_keep_their_rows() {
     let o = options(OptionsFor::Start, &defaults, &ipad6(), true, true);
     assert_eq!(o.starts.iter().filter(|c| c.available).map(|c| c.value).collect::<Vec<_>>(), vec![Start::Ibss]);
     assert!(!o.palera1n_enabled);
-    // The Linux rows go with every way through DFU mode, not with palera1n.
-    assert!(o.port_reset_enabled && o.busy_cpu_enabled);
+    // The CPU load goes with every tool through DFU mode; the port reset
+    // is palera1n's.
+    assert!(!o.port_reset_enabled && o.busy_cpu_enabled);
     let checkra1n = options(OptionsFor::Helper, &defaults, &on(ipad6(), "14.8"), false, true);
-    assert!(!checkra1n.palera1n_enabled && checkra1n.port_reset_enabled && checkra1n.busy_cpu_enabled);
+    assert!(!checkra1n.palera1n_enabled && !checkra1n.port_reset_enabled && checkra1n.busy_cpu_enabled);
 }
 
 #[test]
