@@ -84,10 +84,9 @@ pub fn column() -> Div {
     div().w_full().flex().flex_col().gap(px(44.))
 }
 
-/// A run of instruction text: plain, or a button name.
+/// A run of instruction text.
 pub enum Part {
     Text(&'static str),
-    Button(&'static str),
 }
 
 use Part::Text as T;
@@ -197,9 +196,6 @@ fn table(steps: &'static [Step], rows: Option<f32>, guide: Option<(Option<crate:
                 // A step of one plain run may wrap (2.1); runs with button names stay on one line.
                 Part::Text(t) if only => instruction.flex_1().min_w(px(0.)).line_height(px(20.)).child(div().w_full().child(orchard_flow::for_device(t))),
                 Part::Text(t) => instruction.child(div().whitespace_nowrap().child(orchard_flow::for_device(t))),
-                Part::Button(b) => {
-                    instruction.child(div().whitespace_nowrap().font_weight(FontWeight::SEMIBOLD).text_color(c(button_color(b))).child(*b))
-                }
             };
         }
         let mut row = div()
@@ -830,7 +826,7 @@ fn options_dialog(installer: &Installer, focus: &gpui::FocusHandle, cx: &mut Con
 
     // The choices, as one bordered row.
     let mut segments = div().flex().flex_row().border_1().border_color(c(0x3b4261));
-    let mut segment = |segments: Div, id: &'static str, label: &'static str, selected: bool, available: bool, chosen: Options, cx: &mut Context<Installer>| {
+    let segment = |segments: Div, id: &'static str, label: &'static str, selected: bool, available: bool, chosen: Options, cx: &mut Context<Installer>| {
         let mut el = div().id(id).px(px(14.)).py(px(7.)).text_size(px(13.)).child(label);
         el = if selected {
             el.bg(ca(0x7aa2f726)).text_color(c(BLUE)).font_weight(FontWeight::SEMIBOLD)
@@ -890,7 +886,7 @@ fn options_dialog(installer: &Installer, focus: &gpui::FocusHandle, cx: &mut Con
         div().w_full().flex().flex_row().items_center().gap(px(16.)).opacity(if enabled { 1. } else { 0.35 }).child(left).child(value)
     };
     // A value that steps through its choices when pressed.
-    let mut stepper = |id: &'static str, text: String, enabled: bool, next: Options, cx: &mut Context<Installer>| -> AnyElement {
+    let stepper = |id: &'static str, text: String, enabled: bool, next: Options, cx: &mut Context<Installer>| -> AnyElement {
         let el = div()
             .id(id)
             .flex()

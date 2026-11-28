@@ -397,6 +397,13 @@ impl Watcher {
                     }
                     now.push(Seen { device: device.clone(), mode });
                 }
+            } else if let Some(mode @ (UsbMode::Pongo | UsbMode::M1n1)) = orchard_mode(usb) {
+                // A loader names no device: it is the one last seen at this
+                // port, where the cable still is.
+                let at_port = self.locations.iter().find(|(_, at)| **at == usb.location).map(|(id, _)| id.clone());
+                if let Some(device) = at_port.and_then(|id| self.known.get(&id)) {
+                    now.push(Seen { device: device.clone(), mode });
+                }
             }
         }
         for usb in normal {
