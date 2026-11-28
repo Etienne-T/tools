@@ -7,6 +7,15 @@ program it changes. When releasing, rename `[Unreleased]` to the version and
 date; the release workflow puts that section into the GitHub release notes
 and fails if it is missing or empty.
 
+## [Unreleased]
+
+### Command line
+
+- `resize --checkra1n` follows a restart: when Resize APFS renames iOS's update
+  snapshot and restarts the device, the command asks for DFU mode, starts it with
+  checkra1n again and puts the app back, instead of waiting for an answer that
+  cannot come.
+
 ## [0.2.0] - 2026-11-29
 
 ### Command line

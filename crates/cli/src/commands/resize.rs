@@ -7,6 +7,7 @@ use orchard_boards::routes::{self, Kind};
 use orchard_cache::{Code, Error, Result};
 use orchard_device::select::Selector;
 use orchard_device::session::Session;
+use orchard_runtime::access_checkra1n::Asked;
 use orchard_runtime::driver::Options;
 use orchard_usb::{Host, Mode};
 use serde::Serialize;
@@ -117,15 +118,36 @@ pub fn run(global: &Global, args: &Args) -> Result<Output> {
     // checkra1n: the session holds the device while checkra1n and iOS run;
     // the app is there until the person says they are done.
     let older = app.older.as_ref().expect("checked above");
-    let mut done = || -> Result<()> {
+    // Lines come from a reader thread, so the wait for one can also watch for
+    // a device that restarted without checkra1n.
+    let (lines, typed) = std::sync::mpsc::channel::<std::io::Result<String>>();
+    std::thread::spawn(move || loop {
+        let mut line = String::new();
+        let read = std::io::stdin().read_line(&mut line).map(|n| if n == 0 { String::new() } else { line });
+        let end = !matches!(&read, Ok(l) if !l.is_empty());
+        if lines.send(read).is_err() || end {
+            return;
+        }
+    });
+    let mut done = |gone: &dyn Fn() -> bool| -> Result<Asked> {
         loop {
             eprint!("When you are done, type done and press Enter to take Resize APFS off the device: ");
-            let mut line = String::new();
-            if std::io::stdin().read_line(&mut line)? == 0 {
+            let line = loop {
+                match typed.recv_timeout(Duration::from_secs(2)) {
+                    Ok(line) => break line?,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) if gone() => {
+                        eprintln!();
+                        return Ok(Asked::Restarted);
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break String::new(),
+                }
+            };
+            if line.is_empty() {
                 return Err(Error::new(Code::Refused, "the terminal closed; Resize APFS stays on the device until the next session removes it"));
             }
             if line.trim().eq_ignore_ascii_case("done") {
-                return Ok(());
+                return Ok(Asked::Done);
             }
             eprintln!("Resize APFS stays on the device.");
         }
