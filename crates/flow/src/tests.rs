@@ -436,6 +436,8 @@ fn dopamine_signs_in_only_when_needed_then_waits_for_the_helper_app() {
     assert!(crate::timeout(&s).is_none());
     let s = run(app, s, vec![Event::Detached { id: phone.id.clone() }, seen(phone.clone(), UsbMode::Normal)]).0;
     assert_eq!(kind(app, &s), ScreenKind::HelperSteps);
+    // Lost on the device: it is installed again on request.
+    assert_eq!(update(app, s.clone(), Event::Retry).1, vec![Effect::InstallHelperAgain(phone.id.clone())]);
     // The helper app answers: the split, as with any helper.
     let (s, _) = update(app, s, Event::IpadosReady { layout: fresh() });
     assert_eq!(kind(app, &s), ScreenKind::ChooseSplit);

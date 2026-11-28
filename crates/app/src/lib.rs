@@ -326,6 +326,9 @@ pub struct Installer {
     pub trouble: bool,
     /// The Options dialog is open, for the helper or for the start.
     pub options_open: Option<orchard_flow::rules::OptionsFor>,
+    /// In the Options: the greyed choice the pointer is on, and the list that is open.
+    pub options_tip: Option<usize>,
+    pub options_menu: Option<u8>,
     /// The SSH explanation (3.2i) is open.
     pub ssh_info: bool,
     /// SSH was allowed for this install: 3.5 shows how to sign in.
@@ -1110,6 +1113,8 @@ pub fn run(app: Kind) {
                     drag: None,
                     trouble: false,
                     options_open: None,
+                    options_tip: None,
+                    options_menu: None,
                     ssh_info: false,
                     ssh_chosen: false,
                     progress: Tween::new(0., 900.),

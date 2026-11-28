@@ -646,15 +646,10 @@ fn dfu_again(installer: &mut Installer, device: &orchard_flow::Device, why: orch
     let waits = run.is_none() && seen != Some(UsbMode::Dfu);
     let shown = run.unwrap_or(Run { device: device.clone(), phase: Phase::ready() });
     let header = crate::recovery_screen::dim_while_running(crate::screens::dfu_header(device, at), &shown);
-    let steps = div().w_full().flex().flex_col().gap(px(44.)).opacity(if waits { 0.5 } else { 1. }).children(crate::recovery_screen::body(installer, &shown, cx));
     // How the start goes is chosen before it: the helper's for the split,
-    // the system's otherwise. Not while a run is under way.
+    // the system's otherwise.
     let options = if why.installs() || installer.app == orchard_flow::App::Launcher { orchard_flow::rules::OptionsFor::Start } else { orchard_flow::rules::OptionsFor::Helper };
-    let mut column = column().child(header).children(reason).child(steps);
-    if !shown.phase.running() {
-        column = column.child(div().flex().flex_row().mt(px(-20.)).child(crate::screens::options_link(options, cx)));
-    }
-    column
+    column().child(header).children(reason).children(crate::recovery_screen::body(installer, &shown, waits, Some(options), cx))
 }
 
 /// 10.4, 10.5: the user brings the device into pwned DFU mode with a board.
@@ -760,16 +755,21 @@ fn helper_failed(reason: &str, cx: &mut Context<Installer>) -> Div {
 }
 
 /// 7.8: the helper app is on the device; the rest is the user's there.
-fn helper_steps() -> Div {
+fn helper_steps(cx: &mut Context<Installer>) -> Div {
     const STEPS: &[Step] = &[
         Step { parts: &[Part::Text("Turn on Developer Mode in Settings > Privacy & Security, if it isn't on yet. Your iPad restarts. Confirm Turn On.")], duration: None },
         Step { parts: &[Part::Text("Trust your Apple ID in Settings > General > VPN & Device Management")], duration: None },
         Step { parts: &[Part::Text("Open Orchard Installer and tap Continue")], duration: None },
     ];
+    // The app can get lost over the restarts on the way: once more, then.
+    let again = pressable(crate::screens::link("install-again"), crate::screens::link_ring, cx, |this, _, _| this.send(Event::Retry))
+        .py(px(4.))
+        .child(div().text_size(px(14.)).text_color(c(MUTED)).child("Install the app again"));
     let note = div().w_full().text_size(px(13.)).line_height(px(19.)).text_color(c(AMBER)).child("The screen restarts once after step 3. If Orchard Installer doesn't open again by itself, reopen it within 20 seconds.");
     column()
         .child(header("Set up the helper app", orchard_flow::for_device("Orchard Installer is now on your iPad. Do these steps there. This window moves on as soon as it's ready."), TITLE))
         .child(div().w_full().flex().flex_col().gap(px(16.)).child(note).child(steps_natural(STEPS)))
+        .child(div().flex().flex_row().mt(px(-20.)).child(again))
 }
 
 /// 3.2: create the account while the install system starts.
@@ -1216,7 +1216,7 @@ pub fn text_column(installer: &mut Installer, cx: &mut Context<Installer>) -> Op
         State::HelperSignIn { problem, busy, .. } => helper_sign_in(installer, false, problem.as_deref(), *busy, cx).into_any_element(),
         State::HelperCode { problem, busy, .. } => helper_sign_in(installer, true, problem.as_deref(), *busy, cx).into_any_element(),
         State::HelperInstallFailed { reason, .. } => helper_failed(reason, cx).into_any_element(),
-        State::HelperSteps { .. } => helper_steps().into_any_element(),
+        State::HelperSteps { .. } => helper_steps(cx).into_any_element(),
         State::WaitPwned { device, failed, .. } => wait_pwned(device, *failed, cx).into_any_element(),
         State::ChooseSplit { layout, omarchy_gb, approved, .. } => {
             installer.layout = Some(layout.clone());

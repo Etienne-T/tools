@@ -417,8 +417,26 @@ fn welcome(cx: &mut Context<Installer>) -> Div {
         .flex_col()
         .items_center()
         .gap(px(44.))
-        .child(div().text_size(px(72.)).font_weight(FontWeight::BOLD).child(crate::install_screens::gradient_text(orchard_flow::system_name())))
+        .child(wordmark())
         .child(primary("get-started", "Get started", 22., 11., Event::Continue, cx))
+}
+
+/// The system's wordmark where the installer has one (its stamp's), as wide
+/// as the design's and as tall as its drawing asks; else its name.
+fn wordmark() -> Div {
+    const WIDTH: f32 = 520.;
+    let shape = crate::assets::WORDMARK.get().and_then(|svg| {
+        let text = String::from_utf8_lossy(svg);
+        let numbers: Vec<f32> = text.split("viewBox=\"").nth(1)?.split('"').next()?.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+        match numbers.as_slice() {
+            [_, _, w, h] if *w > 0. && *h > 0. => Some(h / w),
+            _ => None,
+        }
+    });
+    match shape {
+        Some(ratio) => div().child(svg().path("device/wordmark.svg").w(px(WIDTH)).h(px(WIDTH * ratio)).text_color(c(BLUE))),
+        None => div().text_size(px(72.)).font_weight(FontWeight::BOLD).child(crate::install_screens::gradient_text(orchard_flow::system_name())),
+    }
 }
 
 /// The cable in its rings, where no one device is drawn (1.2, 1.3).
@@ -757,6 +775,8 @@ fn with_default_on_enter(dialog: Div, cx: &mut Context<Installer>) -> Div {
             cx.notify();
         } else if this.options_open.is_some() {
             this.options_open = None;
+            this.options_menu = None;
+            this.options_tip = None;
             cx.notify();
         } else if this.why_sign_in {
             this.why_sign_in = false;
@@ -810,6 +830,8 @@ pub fn open_dialog(installer: &Installer) -> Option<crate::DialogKind> {
 /// The "Options" link beside a screen's buttons.
 pub fn options_link(kind: orchard_flow::rules::OptionsFor, cx: &mut Context<Installer>) -> gpui::Stateful<Div> {
     pressable(link("options"), link_ring, cx, move |this, _, cx| {
+        this.options_menu = None;
+        this.options_tip = None;
         this.options_open = Some(kind);
         cx.notify();
     })
@@ -825,34 +847,50 @@ fn options_dialog(installer: &Installer, focus: &gpui::FocusHandle, cx: &mut Con
     let (Some(kind_of), Some(device)) = (installer.options_open, installer.flow.state.device().cloned()) else { return dialog(520.) };
     let options = installer.flow.options.clone();
     let pwned = installer.flow.ctx().at == Some(UsbMode::PwnedDfu);
-    let view = rules::options(kind_of, &options, &device, pwned, cfg!(target_os = "linux"));
+    // The two Linux rows; ORCHARD_DEMO_LINUX=1 shows them in the demo on a Mac.
+    let linux = cfg!(target_os = "linux") || std::env::var_os("ORCHARD_DEMO_LINUX").is_some();
+    let view = rules::options(kind_of, &options, &device, pwned, linux);
     let (name, _) = kind(&device);
     let sys = orchard_flow::system_name();
-    let unavailable: SharedString = format!("Not available for {}", device.name).into();
 
-    // The choices, as one bordered row.
-    let mut segments = div().flex().flex_row().border_1().border_color(c(0x3b4261));
-    let segment = |segments: Div, id: &'static str, label: &'static str, selected: bool, available: bool, chosen: Options, cx: &mut Context<Installer>| {
-        let mut el = div().id(id).px(px(14.)).py(px(7.)).text_size(px(13.)).child(label);
+    // The choices, as one bordered row with a line between them.
+    let segment = |at: usize, id: &'static str, label: &'static str, selected: bool, available: bool, chosen: Options, cx: &mut Context<Installer>| {
+        // As wide as its bold form, so choosing another moves nothing.
+        let text = div()
+            .relative()
+            .child(div().opacity(0.).font_weight(FontWeight::SEMIBOLD).child(label))
+            .child(div().absolute().left(px(0.)).top(px(0.)).size_full().flex().items_center().justify_center().child(label));
+        let mut el = div().id(id).px(px(14.)).py(px(7.)).text_size(px(13.)).child(text);
+        if at > 0 {
+            el = el.border_l_1().border_color(c(0x3b4261));
+        }
         el = if selected {
             el.bg(ca(0x7aa2f726)).text_color(c(BLUE)).font_weight(FontWeight::SEMIBOLD)
         } else if available {
             el.text_color(c(TEXT)).cursor_pointer()
         } else {
-            let tip = unavailable.clone();
-            el.text_color(c(MUTED)).opacity(0.6).tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+            // Why it is greyed shows while the pointer is on it.
+            el.text_color(c(MUTED)).opacity(0.6).on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                this.options_tip = if *over { Some(at) } else { this.options_tip.filter(|shown| *shown != at) };
+                cx.notify();
+            }))
         };
         if available && !selected {
             el = pressable(el, link_ring, cx, move |this, _, _| this.send(Event::SetOptions(chosen.clone())));
         }
-        segments.child(el)
+        el
     };
+    let mut segments = div().flex().flex_row().border_1().border_color(c(0x3b4261));
+    let mut greyed = Vec::new();
     let (label, explanation): (&str, String) = match kind_of {
         OptionsFor::Helper => {
-            for (id, text, helper) in [("helper-dopamine", "Dopamine", Helper::Dopamine), ("helper-palera1n", "palera1n", Helper::Palera1n), ("helper-checkra1n", "checkra1n", Helper::Checkra1n)] {
+            for (at, (id, text, helper)) in [("helper-dopamine", "Dopamine", Helper::Dopamine), ("helper-palera1n", "palera1n", Helper::Palera1n), ("helper-checkra1n", "checkra1n", Helper::Checkra1n)].into_iter().enumerate() {
                 let choice = view.helpers.iter().find(|c| c.value == helper).copied();
                 let (selected, available) = choice.map_or((false, false), |c| (c.selected, c.available));
-                segments = segment(segments, id, text, selected, available, Options { helper: Some(helper), ..options.clone() }, cx);
+                if !available {
+                    greyed.push(at);
+                }
+                segments = segments.child(segment(at, id, text, selected, available, Options { helper: Some(helper), ..options.clone() }, cx));
             }
             let line = match view.helpers.iter().find(|c| c.selected).map(|c| c.value) {
                 Some(Helper::Dopamine) => format!("Jailbreaks your {name} without a restart."),
@@ -862,10 +900,13 @@ fn options_dialog(installer: &Installer, focus: &gpui::FocusHandle, cx: &mut Con
             ("Start the resize helper with", line)
         }
         OptionsFor::Start => {
-            for (id, text, start) in [("start-palera1n", "palera1n", Start::Palera1n), ("start-checkra1n", "checkra1n", Start::Checkra1n), ("start-ibss", "iBSS", Start::Ibss)] {
+            for (at, (id, text, start)) in [("start-palera1n", "palera1n", Start::Palera1n), ("start-checkra1n", "checkra1n", Start::Checkra1n), ("start-ibss", "iBSS", Start::Ibss)].into_iter().enumerate() {
                 let choice = view.starts.iter().find(|c| c.value == start).copied();
                 let (selected, available) = choice.map_or((false, false), |c| (c.selected, c.available));
-                segments = segment(segments, id, text, selected, available, Options { start: Some(start), ..options.clone() }, cx);
+                if !available {
+                    greyed.push(at);
+                }
+                segments = segments.child(segment(at, id, text, selected, available, Options { start: Some(start), ..options.clone() }, cx));
             }
             let line = match view.starts.iter().find(|c| c.selected).map(|c| c.value) {
                 Some(Start::Ibss) => format!("Loads a patched iBoot, which starts {sys}."),
@@ -875,12 +916,31 @@ fn options_dialog(installer: &Installer, focus: &gpui::FocusHandle, cx: &mut Con
             ("Start Omarchy with", line)
         }
     };
+    // Under the greyed choice, over what follows.
+    let tip = installer.options_tip.filter(|at| greyed.contains(at)).map(|at| {
+        gpui::deferred(
+            div()
+                .absolute()
+                .top(px(38.))
+                .left(px(at as f32 * 84.))
+                .px(px(8.))
+                .py(px(4.))
+                .bg(c(PANEL))
+                .border_1()
+                .border_color(c(PANEL_LINE))
+                .text_size(px(12.))
+                .text_color(c(TEXT))
+                .whitespace_nowrap()
+                .child(format!("Not available for {}", device.name)),
+        )
+        .with_priority(2)
+    });
     let first = div()
         .flex()
         .flex_col()
         .gap(px(10.))
         .child(div().text_size(px(13.)).text_color(c(MUTED)).child(label))
-        .child(div().flex().flex_row().child(segments))
+        .child(div().relative().flex().flex_row().child(segments).children(tip))
         .child(div().text_size(px(13.)).text_color(c(MUTED)).child(explanation));
 
     // A row: its name and what it does on the left, its value on the right.
@@ -891,9 +951,11 @@ fn options_dialog(installer: &Installer, focus: &gpui::FocusHandle, cx: &mut Con
         }
         div().w_full().flex().flex_row().items_center().gap(px(16.)).opacity(if enabled { 1. } else { 0.35 }).child(left).child(value)
     };
-    // A value that steps through its choices when pressed.
-    let stepper = |id: &'static str, text: String, enabled: bool, next: Options, cx: &mut Context<Installer>| -> AnyElement {
-        let el = div()
+    // A value with its choices in a list that opens under it.
+    let open = installer.options_menu;
+    let dropdown = |menu: u8, id: &'static str, enabled: bool, choices: Vec<(String, bool, Options)>, cx: &mut Context<Installer>| -> AnyElement {
+        let current = choices.iter().find(|(_, selected, _)| *selected).map(|(text, _, _)| text.clone()).unwrap_or_default();
+        let value = div()
             .id(id)
             .flex()
             .flex_row()
@@ -905,35 +967,65 @@ fn options_dialog(installer: &Installer, focus: &gpui::FocusHandle, cx: &mut Con
             .border_color(c(0x3b4261))
             .text_size(px(13.))
             .text_color(c(TEXT))
-            .child(text)
+            .child(current)
             .child(icon_turned("chevron-right", 13., c(MUTED), 0.25));
-        if enabled {
-            pressable(el.cursor_pointer(), link_ring, cx, move |this, _, _| this.send(Event::SetOptions(next.clone()))).into_any_element()
-        } else {
-            el.into_any_element()
+        if !enabled {
+            return value.into_any_element();
         }
+        let value = pressable(value.cursor_pointer(), link_ring, cx, move |this, _, cx| {
+            this.options_menu = if this.options_menu == Some(menu) { None } else { Some(menu) };
+            cx.notify();
+        });
+        let mut wrapper = div().relative().child(value);
+        if open == Some(menu) {
+            let mut list = div().absolute().top(px(32.)).right(px(0.)).min_w(px(170.)).flex().flex_col().bg(c(WINDOW)).border_1().border_color(c(0x3b4261)).occlude();
+            for (at, (text, selected, chosen)) in choices.into_iter().enumerate() {
+                let item = div()
+                    .id(("options-choice", menu as usize * 16 + at))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .text_size(px(13.))
+                    .text_color(c(if selected { BLUE } else { TEXT }))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(c(PANEL)))
+                    .whitespace_nowrap()
+                    .child(text)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.options_menu = None;
+                        this.send(Event::SetOptions(chosen.clone()));
+                        cx.notify();
+                    }));
+                list = list.child(item);
+            }
+            wrapper = wrapper.child(gpui::deferred(list).with_priority(3));
+        }
+        wrapper.into_any_element()
     };
-    let (palera1n_text, palera1n_next) = match options.palera1n {
-        Palera1n::Three => ("3.0 beta 4 (default)", Palera1n::Two),
-        Palera1n::Two => ("2.4", Palera1n::Three),
-    };
-    let reset_at = PORT_RESETS.iter().position(|r| *r == options.port_reset).unwrap_or(2);
-    let reset_text = match options.port_reset {
-        None => "Off".to_owned(),
-        Some(10) => "10 s (default)".to_owned(),
-        Some(seconds) => format!("{seconds} s"),
-    };
+    let versions = vec![
+        ("3.0 beta 4 (default)".to_owned(), options.palera1n == Palera1n::Three, Options { palera1n: Palera1n::Three, ..options.clone() }),
+        ("2.4".to_owned(), options.palera1n == Palera1n::Two, Options { palera1n: Palera1n::Two, ..options.clone() }),
+    ];
     let mut body = dialog(520.)
         .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).text_color(c(TITLE)).child("Options"))
         .child(first)
-        .child(row("palera1n version", None, view.palera1n_enabled, stepper("palera1n-version", palera1n_text.into(), view.palera1n_enabled, Options { palera1n: palera1n_next, ..options.clone() }, cx)));
+        .child(row("palera1n version", None, view.palera1n_enabled, dropdown(0, "palera1n-version", view.palera1n_enabled, versions, cx)));
     if view.port_reset_shown {
-        let next = Options { port_reset: PORT_RESETS[(reset_at + 1) % PORT_RESETS.len()], ..options.clone() };
+        let resets = PORT_RESETS
+            .iter()
+            .map(|reset| {
+                let text = match reset {
+                    None => "Off".to_owned(),
+                    Some(10) => "10 s (default)".to_owned(),
+                    Some(seconds) => format!("{seconds} s"),
+                };
+                (text, options.port_reset == *reset, Options { port_reset: *reset, ..options.clone() })
+            })
+            .collect();
         body = body.child(row(
             "Reset USB port after",
             Some(format!("Brings your {name} back if it doesn't reconnect.")),
             view.port_reset_enabled,
-            stepper("port-reset", reset_text, view.port_reset_enabled, next, cx),
+            dropdown(1, "port-reset", view.port_reset_enabled, resets, cx),
         ));
     }
     if view.busy_cpu_shown {
@@ -952,6 +1044,8 @@ fn options_dialog(installer: &Installer, focus: &gpui::FocusHandle, cx: &mut Con
     }
     body.child(div().w_full().flex().flex_row().justify_end().pt(px(4.)).child(dialog_button("options-done", "Done", true, Some(focus), cx, |this, cx| {
         this.options_open = None;
+        this.options_menu = None;
+        this.options_tip = None;
         cx.notify();
     })))
 }

@@ -493,6 +493,9 @@ pub enum Effect {
     EnterRecovery(DeviceId),
     /// Sign the helper app and install it on the device running iOS.
     InstallHelper(DeviceId),
+    /// The same, also where a copy that is still good should be there: the
+    /// user asked for it again.
+    InstallHelperAgain(DeviceId),
     SignIn { apple_id: String, password: String },
     SubmitCode(String),
     /// Take the helper app off the device again (checkra1n's sessions).
@@ -1341,6 +1344,11 @@ fn update_plain(app: App, ctx: &Ctx, state: State, event: Event) -> (State, Vec<
         (S::HelperInstalling { device }, E::HelperInstalled) => (S::HelperSteps { device }, none()),
         (S::HelperInstalling { device }, E::HelperFailed(reason)) => (S::HelperInstallFailed { device, reason }, none()),
         (S::HelperInstallFailed { device, .. }, E::Retry) => helper_setup(device),
+        // "Install the app again": it got lost on the device.
+        (S::HelperSteps { device }, E::Retry) => {
+            let id = device.id.clone();
+            (S::HelperInstalling { device }, vec![Effect::InstallHelperAgain(id)])
+        }
         (S::HelperSignIn { device, problem, busy: false, .. }, E::EditSignIn { apple_id, password }) => {
             (S::HelperSignIn { device, apple_id, password, problem, busy: false }, none())
         }

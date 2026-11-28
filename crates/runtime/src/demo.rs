@@ -101,7 +101,7 @@ pub fn run(app: App, mut observer: impl Observer, input: Receiver<Event>, _event
                     due.push((at(0.6), Event::Detached { id: ipad().id }));
                     due.push((at(4.), attached(UsbMode::Recovery)));
                 }
-                Effect::InstallHelper(_) => {
+                Effect::InstallHelper(_) | Effect::InstallHelperAgain(_) => {
                     static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
                     if std::env::var_os("ORCHARD_DEMO_SIGNIN").is_some() && !ASKED.swap(true, std::sync::atomic::Ordering::Relaxed) {
                         due.push((at(1.), Event::HelperNeedsSignIn));

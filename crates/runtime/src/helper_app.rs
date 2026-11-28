@@ -41,6 +41,11 @@ pub fn token(executor: &Executor, udid: &str) -> Option<String> {
     (record.expires > now() + MARGIN).then_some(record.token)
 }
 
+/// Forgets the copy on the device `udid`: the next install signs anew.
+pub fn forget(executor: &Executor, udid: &str) {
+    let _ = std::fs::remove_file(record(executor, udid));
+}
+
 /// The companion's build for Dopamine, with the arguments its helper is
 /// started with.
 fn access(token: &str) -> Result<Access> {

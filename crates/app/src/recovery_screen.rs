@@ -54,8 +54,9 @@ pub fn note(run: &Run) -> Option<Div> {
     Some(div().w_full().text_size(px(13.)).line_height(px(19.)).text_color(c(if problem.is_some() { MUTED } else { AMBER })).child(text))
 }
 
-/// The steps; Start in the first, the countdown on the lit one.
-pub fn steps(run: &Run, seconds: f32, cx: &mut Context<Installer>) -> Div {
+/// The steps; Start in the first, the countdown on the lit one. `waits`:
+/// the device is not in recovery mode yet, so Start can't be pressed.
+pub fn steps(run: &Run, seconds: f32, waits: bool, cx: &mut Context<Installer>) -> Div {
     let (hold, power) = recovery::buttons(run.device.sequence);
     let running = run.phase.running();
     let lit = run.phase.row();
@@ -117,6 +118,20 @@ pub fn steps(run: &Run, seconds: f32, cx: &mut Context<Installer>) -> Div {
             (Some((left, progress, color)), _, _) => row
                 .child(div().font_family(MONO).text_size(px(12.)).text_color(c(SUBTITLE)).child(format!("{}", left.max(0.).ceil() as u32)))
                 .child(countdown(progress.clamp(0., 1.), c(color))),
+            // Pressed, or not to be pressed yet: its shape, without a press.
+            (None, 0, _) if running || waits => row.child(
+                div()
+                    .px(px(11.))
+                    .py(px(1.))
+                    .border_1()
+                    .border_color(c(BLUE))
+                    .bg(c(BLUE))
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(ON_BLUE))
+                    .opacity(if waits { DIM } else { 1. })
+                    .child("Start"),
+            ),
             (None, 0, _) => row.child(primary("recovery-start", "Start", 12., 2., Event::Continue, cx)),
             (None, _, Some(d)) => row.child(div().font_family(MONO).text_size(px(12.)).text_color(c(MUTED)).child(d)),
             _ => row,
@@ -127,8 +142,8 @@ pub fn steps(run: &Run, seconds: f32, cx: &mut Context<Installer>) -> Div {
 }
 
 /// Under the steps: the help link on the left, as on the other DFU screens,
-/// and Stop on the right (where Guide me's Stop sits) until the restart.
-pub fn actions(run: &Run, cx: &mut Context<Installer>) -> Div {
+/// and on the right Stop until the restart, or the Options before Start.
+pub fn actions(run: &Run, options: Option<orchard_flow::rules::OptionsFor>, cx: &mut Context<Installer>) -> Div {
     let stop = matches!(run.phase, Phase::GetReady | Phase::Hold).then(|| {
         div()
             .id("recovery-stop")
@@ -154,17 +169,18 @@ pub fn actions(run: &Run, cx: &mut Context<Installer>) -> Div {
         .justify_between()
         .child(div().opacity(if run.phase.running() { DIM } else { 1. }).child(trouble(cx)))
         .children(stop)
+        .children(options.filter(|_| !run.phase.running()).map(|kind| crate::screens::options_link(kind, cx)))
 }
 
 /// The note, the steps and the row under them, for a screen's column.
-pub fn body(installer: &mut Installer, run: &Run, cx: &mut Context<Installer>) -> Vec<AnyElement> {
+pub fn body(installer: &mut Installer, run: &Run, waits: bool, options: Option<orchard_flow::rules::OptionsFor>, cx: &mut Context<Installer>) -> Vec<AnyElement> {
     let seconds = seconds_in(installer, &run.phase);
     let mut out = Vec::new();
     if let Some(note) = note(run) {
         out.push(note.into_any_element());
     }
-    out.push(steps(run, seconds, cx).into_any_element());
-    out.push(actions(run, cx).into_any_element());
+    out.push(steps(run, seconds, waits, cx).into_any_element());
+    out.push(actions(run, options, cx).into_any_element());
     out
 }
 

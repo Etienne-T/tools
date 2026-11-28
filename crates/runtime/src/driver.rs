@@ -284,6 +284,7 @@ impl<O: Observer> Driver<O> {
                     | Effect::RestartFromRecovery(_)
                     | Effect::EnterRecovery(_)
                     | Effect::InstallHelper(_)
+                    | Effect::InstallHelperAgain(_)
                     | Effect::RemoveHelper(_)
             );
             if acts_on_device && !self.live {
@@ -362,14 +363,18 @@ impl<O: Observer> Driver<O> {
                 // The helper app (Dopamine): signed and installed on a
                 // thread of its own; once it is there, the companion's
                 // connection is tried with its token.
-                Effect::InstallHelper(id) => {
-                    let (udid, device) = (self.udids.get(&id).cloned(), next.state.device().cloned());
+                Effect::InstallHelper(ref id) | Effect::InstallHelperAgain(ref id) => {
+                    let again = matches!(effect, Effect::InstallHelperAgain(_));
+                    let (udid, device) = (self.udids.get(id).cloned(), next.state.device().cloned());
                     let (executor, events, jobs) = (self.executor.clone(), self.events.clone(), self.companion_jobs.clone());
                     std::thread::spawn(move || {
                         let (Some(udid), Some(device)) = (udid, device) else {
                             let _ = events.send(Event::HelperFailed("the device is not known to usbmuxd".into()));
                             return;
                         };
+                        if again {
+                            crate::helper_app::forget(&executor, &udid);
+                        }
                         let _ = events.send(match crate::helper_app::install(&executor, &udid) {
                             crate::helper_app::Outcome::Installed { token } => {
                                 let _ = jobs.send(CompanionJob::Attach { udid, device, token });
