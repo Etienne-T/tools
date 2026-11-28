@@ -23,6 +23,8 @@ pub struct Answers {
     pub ecid: Option<String>,
     /// e.g. iPad7,5.
     pub product: Option<String>,
+    /// The iOS or iPadOS version it runs, e.g. 17.7.1.
+    pub version: Option<String>,
 }
 
 fn request(stream: &mut UnixStream, body: Dictionary) -> Result<Dictionary> {
@@ -68,7 +70,8 @@ pub fn ask(socket: &Path, udid: &str) -> Result<Answers> {
     }
     let product = get(&mut stream, "ProductType")?.and_then(|v| v.as_string().map(str::to_owned));
     let ecid = get(&mut stream, "UniqueChipID")?.and_then(|v| v.as_unsigned_integer()).map(|n| format!("{n:x}"));
-    Ok(Answers { ecid, product })
+    let version = get(&mut stream, "ProductVersion")?.and_then(|v| v.as_string().map(str::to_owned));
+    Ok(Answers { ecid, product, version })
 }
 
 #[cfg(test)]

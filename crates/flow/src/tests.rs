@@ -9,7 +9,51 @@ fn ipad6() -> Device {
         model: Model::IpadHome,
         sequence: Sequence::HomePower,
         support: Support::Supported,
+        os: OsVersion::Unknown,
+        routes: a10(),
     }
+}
+
+fn v(text: &str) -> Version {
+    Version::parse(text).unwrap()
+}
+
+/// The routes of an A8 to A11 chip, as orchard's routes.toml has them.
+fn a10() -> Routes {
+    Routes {
+        access: vec![
+            Access { helper: Helper::Palera1n, versions: vec![(v("15.0"), None)] },
+            Access { helper: Helper::Checkra1n, versions: vec![(v("12.0"), Some(v("14.8.1")))] },
+            Access { helper: Helper::Dopamine, versions: vec![(v("15.0"), Some(v("18.7.1"))), (v("26.0"), Some(v("26.0.1")))] },
+        ],
+        boot: vec![Start::Palera1n, Start::Checkra1n, Start::Ibss],
+    }
+}
+
+/// An iPhone XR: only Dopamine gets in, and only iBSS starts it, from
+/// pwned DFU mode.
+fn xr() -> Device {
+    Device {
+        id: DeviceId("0x7A8B".into()),
+        board: "n841".into(),
+        name: "iPhone XR".into(),
+        model: Model::IphoneNoHome,
+        sequence: Sequence::VolumeSequence,
+        support: Support::Supported,
+        os: OsVersion::Unknown,
+        routes: Routes {
+            access: vec![Access { helper: Helper::Dopamine, versions: vec![(v("15.0"), Some(v("18.7.1"))), (v("26.0"), Some(v("26.0.1")))] }],
+            boot: vec![Start::Ibss],
+        },
+    }
+}
+
+fn on(device: Device, version: &str) -> Device {
+    Device { os: OsVersion::Exact(v(version)), ..device }
+}
+
+fn seen(device: Device, mode: UsbMode) -> Event {
+    Event::Attached { device, mode }
 }
 
 fn ipad7() -> Device {
@@ -68,72 +112,262 @@ fn kind(app: App, state: &State) -> ScreenKind {
     view(app, state).1
 }
 
-// ---- 1 Connect ----
+// ---- 1 Connect and Found ----
 
 #[test]
-fn waiting_highlights_buttons_and_shows_rings() {
+fn connect_shows_the_cable_until_a_device_is_there() {
     let (d, k) = view(App::Installer, &State::start());
-    assert_eq!(k, ScreenKind::WaitingForDfu);
-    assert!(d.rings && d.visible);
-    assert_eq!(d.buttons, Some(Sequence::HomePower));
-    assert_eq!(d.screen, Screen::Off);
+    assert_eq!(k, ScreenKind::Connect);
+    assert!(!d.visible);
 }
 
 #[test]
-fn tabs_change_the_drawing() {
-    let (s, _) = update(App::Installer, State::start(), Event::SelectTab(Sequence::VolumeSequence));
-    assert_eq!(view(App::Installer, &s).0.model, Model::IpadNoHome);
+fn welcome_is_up_until_get_started_and_misses_no_device() {
+    let app = App::Installer;
+    let (flow, _) = step(app, Flow::new(), Event::Welcome);
+    assert_eq!(view_flow(app, &flow).1, ScreenKind::Welcome);
+    // A device plugged in meanwhile is found underneath.
+    let (flow, _) = step(app, flow, seen(on(ipad6(), "16.5"), UsbMode::Normal));
+    assert_eq!(view_flow(app, &flow).1, ScreenKind::Welcome);
+    let (flow, effects) = step(app, flow, Event::Continue);
+    assert!(effects.iter().all(|e| matches!(e, Effect::Fetch(_))), "Get started starts nothing on the device: {effects:?}");
+    assert_eq!(view_flow(app, &flow).1, ScreenKind::Found);
+    // The launcher has no Welcome.
+    assert!(!step(App::Launcher, Flow::new(), Event::Welcome).0.welcome);
 }
 
 #[test]
-fn dfu_found_lights_the_screen_with_a_check() {
-    let (s, e) = update(App::Installer, State::start(), dfu(ipad6()));
-    assert!(matches!(s, State::Found { .. }));
-    assert!(e.is_empty());
-    let (d, k) = view(App::Installer, &s);
-    assert_eq!((k, d.screen, d.glyph), (ScreenKind::Found, Screen::Lit, Glyph::Check));
+fn a_device_is_found_in_whatever_mode_it_is_in() {
+    for mode in [UsbMode::Normal, UsbMode::Recovery, UsbMode::Dfu, UsbMode::PwnedDfu, UsbMode::Pongo, UsbMode::Installed] {
+        let (s, e) = update(App::Installer, State::start(), seen(ipad6(), mode));
+        assert!(matches!(s, State::Found { mode: m, .. } if m == mode) && e.is_empty(), "{mode:?}");
+        let (d, k) = view(App::Installer, &s);
+        assert_eq!((k, d.screen, d.glyph), (ScreenKind::Found, Screen::Lit, Glyph::Check));
+    }
 }
 
 #[test]
-fn device_in_recovery_selects_its_tab_and_offers_the_guided_run() {
-    let mut iphone7 = ipad6();
-    iphone7.sequence = Sequence::VolumeDownSide;
-    iphone7.model = Model::IphoneHome;
-    let (s, _) = update(App::Installer, State::start(), Event::Attached { device: iphone7, mode: UsbMode::Recovery });
-    assert_eq!(kind(App::Installer, &s), ScreenKind::Recovery);
-    assert!(matches!(s, State::WaitingForDfu { tab: Sequence::VolumeDownSide, .. }));
+fn found_says_what_comes_next_by_mode_and_helper() {
+    use rules::{found, Next, OptionsFor};
+    let app = App::Installer;
+    let options = Options::default();
+    let ipad = on(ipad6(), "16.5");
+    let f = found(app, &options, &ipad, UsbMode::Normal, false);
+    assert_eq!((f.next, f.can_continue, f.can_skip, f.options), (Next::RoomAfterRestart, true, true, Some(OptionsFor::Helper)));
+    assert!(!f.version_question && !f.board_notice);
+    // Dopamine chosen in the Options.
+    let dopamine = Options { helper: Some(Helper::Dopamine), ..Options::default() };
+    assert_eq!(found(app, &dopamine, &ipad, UsbMode::Normal, false).next, Next::RoomWithHelperApp);
+    // Recovery and DFU mode: the version is asked.
+    let f = found(app, &options, &ipad6(), UsbMode::Recovery, false);
+    assert_eq!((f.next, f.version_question), (Next::RoomGuided, true));
+    let f = found(app, &options, &ipad6(), UsbMode::Dfu, false);
+    assert_eq!((f.next, f.version_question), (Next::RoomFromDfu, true));
+    // Pwned DFU mode: the install, or making room first.
+    let f = found(app, &options, &ipad6(), UsbMode::PwnedDfu, false);
+    assert_eq!((f.next, f.can_make_room, f.can_skip, f.options), (Next::Install, true, false, Some(OptionsFor::Start)));
+    // Nothing to press where the installer can't go on.
+    for mode in [UsbMode::Pongo, UsbMode::M1n1] {
+        let f = found(app, &options, &ipad6(), mode, false);
+        assert_eq!((f.next, f.can_continue, f.can_skip), (Next::RestartNormally, false, false));
+    }
+    assert_eq!(found(app, &options, &ipad6(), UsbMode::Installed, false).next, Next::LinuxRunning);
+    // The launcher starts what is installed.
+    let f = found(App::Launcher, &options, &ipad, UsbMode::Normal, false);
+    assert_eq!((f.next, f.can_skip, f.options), (Next::StartSystem, false, Some(OptionsFor::Start)));
+}
+
+#[test]
+fn a_chip_only_a_board_gets_into_says_so_and_takes_dopamine() {
+    use rules::{found, Next};
+    let app = App::Installer;
+    let options = Options::default();
+    let phone = on(xr(), "16.5");
+    let f = found(app, &options, &phone, UsbMode::Normal, false);
+    assert_eq!((f.next, f.board_notice), (Next::RoomWithHelperApp, true));
+    // Plain DFU mode leads nowhere on it.
+    let f = found(app, &options, &xr(), UsbMode::Dfu, false);
+    assert_eq!((f.next, f.can_continue, f.board_notice), (Next::RestartNormally, false, true));
+    // Pwned: no notice any more.
+    assert!(!found(app, &options, &xr(), UsbMode::PwnedDfu, false).board_notice);
+    // A version Dopamine doesn't take: nothing works.
+    let f = found(app, &options, &on(xr(), "26.1"), UsbMode::Normal, false);
+    assert_eq!((f.next, f.can_continue), (Next::VersionUnsupported, false));
+    let (s, _) = update(app, State::start(), seen(on(xr(), "26.1"), UsbMode::Normal));
+    assert_eq!(view(app, &s), (DeviceView { glyph: Glyph::Sad, ..view(app, &s).0 }, ScreenKind::VersionUnsupported));
+}
+
+#[test]
+fn the_helper_follows_the_version() {
+    use rules::{default_helper, helper_fit, Fit};
+    assert_eq!(default_helper(&on(ipad6(), "17.7")), Some(Helper::Palera1n));
+    assert_eq!(default_helper(&on(ipad6(), "14.8")), Some(Helper::Checkra1n));
+    assert_eq!(default_helper(&on(xr(), "18.3.2")), Some(Helper::Dopamine));
+    assert_eq!(default_helper(&on(xr(), "18.7.2")), None);
+    // The user's answer in place of the version.
+    assert_eq!(default_helper(&Device { os: OsVersion::Below15, ..ipad6() }), Some(Helper::Checkra1n));
+    assert_eq!(default_helper(&Device { os: OsVersion::AtLeast15, ..ipad6() }), Some(Helper::Palera1n));
+    // Dopamine's ranges end: without the exact version it is offered and
+    // checked later.
+    assert_eq!(helper_fit(&ipad6(), Helper::Dopamine), Fit::Later);
+    assert_eq!(helper_fit(&Device { os: OsVersion::Below15, ..ipad6() }, Helper::Dopamine), Fit::No);
+    assert_eq!(helper_fit(&on(ipad6(), "19.0"), Helper::Dopamine), Fit::No);
+    assert_eq!(default_helper(&xr()), Some(Helper::Dopamine));
+    // A choice that can't work falls back to the default.
+    let checkra1n = Options { helper: Some(Helper::Checkra1n), ..Options::default() };
+    assert_eq!(rules::helper(&checkra1n, &on(ipad6(), "17.7")), Some(Helper::Palera1n));
+}
+
+#[test]
+fn from_pwned_dfu_only_ibss_starts() {
+    use rules::{start, start_fits};
+    let options = Options::default();
+    assert_eq!(start(&options, &ipad6(), false), Some(Start::Palera1n));
+    assert_eq!(start(&options, &ipad6(), true), Some(Start::Ibss));
+    assert!(!start_fits(&ipad6(), Start::Palera1n, true));
+    assert_eq!(start(&options, &xr(), true), Some(Start::Ibss));
+    assert!(xr().routes.needs_pwned() && !ipad6().routes.needs_pwned());
+    let ibss = Options { start: Some(Start::Ibss), ..Options::default() };
+    assert_eq!(start(&ibss, &ipad6(), false), Some(Start::Ibss));
+}
+
+#[test]
+fn the_options_grey_what_cannot_work_and_keep_their_rows() {
+    use rules::{options, OptionsFor};
+    let defaults = Options::default();
+    let o = options(OptionsFor::Helper, &defaults, &on(ipad6(), "16.5"), false, true);
+    let helper = |h| *o.helpers.iter().find(|c| c.value == h).unwrap();
+    assert!(helper(Helper::Palera1n).selected && helper(Helper::Dopamine).available && !helper(Helper::Checkra1n).available);
+    assert!(o.palera1n_enabled && o.port_reset_enabled && o.busy_cpu_enabled);
+    // Dopamine: the rows stay, disabled.
+    let dopamine = Options { helper: Some(Helper::Dopamine), ..Options::default() };
+    let o = options(OptionsFor::Helper, &dopamine, &on(ipad6(), "16.5"), false, true);
+    assert!(o.port_reset_shown && !o.palera1n_enabled && !o.port_reset_enabled && !o.busy_cpu_enabled);
+    // macOS has neither Linux row.
+    let o = options(OptionsFor::Helper, &defaults, &on(ipad6(), "16.5"), false, false);
+    assert!(!o.port_reset_shown && !o.busy_cpu_shown);
+    // Starting from pwned DFU mode.
+    let o = options(OptionsFor::Start, &defaults, &ipad6(), true, true);
+    assert_eq!(o.starts.iter().filter(|c| c.available).map(|c| c.value).collect::<Vec<_>>(), vec![Start::Ibss]);
+    assert!(!o.palera1n_enabled);
+}
+
+#[test]
+fn the_version_question_is_kept_and_never_overrides_what_the_device_said() {
+    let app = App::Installer;
+    let (s, _) = run(app, State::start(), vec![dfu(ipad6()), Event::SelectVersion(OsVersion::Below15)]);
+    assert!(matches!(&s, State::Found { device, .. } if device.os == OsVersion::Below15));
+    // Seen again without a version of its own: the answer stays.
+    let (s, _) = update(app, s, seen(ipad6(), UsbMode::Recovery));
+    assert!(matches!(&s, State::Found { device, mode: UsbMode::Recovery, .. } if device.os == OsVersion::Below15));
+    let known = update(app, State::start(), seen(on(ipad6(), "16.5"), UsbMode::Normal)).0;
+    let (s, _) = update(app, known, Event::SelectVersion(OsVersion::Below15));
+    assert!(matches!(&s, State::Found { device, .. } if device.os == OsVersion::Exact(v("16.5"))));
 }
 
 #[test]
 fn unsupported_device_gets_its_own_screen() {
-    let (s, _) = update(App::Installer, State::start(), dfu(ipad8()));
+    let (s, _) = update(App::Installer, State::start(), seen(ipad8(), UsbMode::Normal));
     assert_eq!(kind(App::Installer, &s), ScreenKind::Unsupported);
     assert_eq!(view(App::Installer, &s).0.glyph, Glyph::Sad);
 }
 
 #[test]
-fn several_in_dfu_asks_to_unplug_until_one_is_left() {
-    let (s, _) = run(App::Installer, State::start(), vec![dfu(ipad6()), dfu(ipad7())]);
-    assert_eq!(kind(App::Installer, &s), ScreenKind::SeveralInDfu);
+fn several_devices_ask_to_unplug_until_one_is_left() {
+    let (s, _) = run(App::Installer, State::start(), vec![seen(ipad6(), UsbMode::Normal), dfu(ipad7())]);
+    assert_eq!(kind(App::Installer, &s), ScreenKind::Several);
     let (s, _) = update(App::Installer, s, Event::Detached { id: ipad7().id });
-    assert!(matches!(s, State::Found { ref device, .. } if device.id == ipad6().id));
+    assert!(matches!(s, State::Found { ref device, mode: UsbMode::Normal, .. } if device.id == ipad6().id));
 }
 
 #[test]
-fn unplugging_the_found_device_goes_back_to_waiting() {
+fn unplugging_the_found_device_goes_back_to_connect() {
     let (s, _) = run(App::Installer, State::start(), vec![dfu(ipad6()), Event::Detached { id: ipad6().id }]);
-    assert_eq!(kind(App::Installer, &s), ScreenKind::WaitingForDfu);
+    assert_eq!(kind(App::Installer, &s), ScreenKind::Connect);
 }
 
 #[test]
-fn skip_needs_confirmation_then_installs_from_dfu() {
-    let (s, _) = run(App::Installer, State::start(), vec![dfu(ipad6()), Event::Skip]);
-    assert_eq!(kind(App::Installer, &s), ScreenKind::SkipConfirmation);
-    let (cancelled, _) = update(App::Installer, s.clone(), Event::CancelSkip);
-    assert_eq!(kind(App::Installer, &cancelled), ScreenKind::Found);
-    let (s, e) = update(App::Installer, s, Event::ConfirmSkip);
-    assert_eq!(kind(App::Installer, &s), ScreenKind::CreateAccount);
+fn continue_from_ios_restarts_into_recovery_and_the_guided_run_follows() {
+    let app = App::Installer;
+    let ipad = on(ipad6(), "16.5");
+    let (s, e) = run(app, State::start(), vec![seen(ipad.clone(), UsbMode::Normal), Event::Continue]);
+    assert_eq!(e, vec![Effect::EnterRecovery(ipad.id.clone())]);
+    assert!(matches!(&s, State::DfuAgain { why: Again::Prepare, recovery: None, .. }));
+    // The steps are up while it restarts; the device is busy.
+    assert_eq!(view(app, &s), (DeviceView { glyph: Glyph::Spinner, ..view(app, &s).0 }, ScreenKind::DfuAgain));
+    // Off USB on its way: nothing changes.
+    let (s, e) = update(app, s, Event::Detached { id: ipad.id.clone() });
+    assert!(e.is_empty() && matches!(s, State::DfuAgain { .. }));
+    // In recovery mode: the run, waiting for Start.
+    let (s, e) = update(app, s, recovery(ipad6()));
+    assert!(e.is_empty());
+    assert_eq!(phase(&s), Some(recovery::Phase::ready()));
+    assert!(matches!(&s, State::DfuAgain { device, .. } if device.os == OsVersion::Exact(v("16.5"))), "the version it told stays");
+    // DFU mode: the helper is started.
+    let s = run(app, s, vec![Event::Continue, Event::Timeout, Event::Timeout, Event::Detached { id: ipad.id.clone() }, Event::Timeout]).0;
+    let (s, e) = update(app, s, dfu(ipad6()));
+    assert_eq!(e, vec![Effect::BootIpadosWithOverlay(ipad.id)]);
+    assert_eq!(kind(app, &s), ScreenKind::WaitingForIpados);
+}
+
+#[test]
+fn continue_from_recovery_starts_at_the_steps_and_from_dfu_at_once() {
+    let app = App::Installer;
+    let (s, e) = run(app, State::start(), vec![recovery(ipad6()), Event::Continue]);
+    assert!(e.is_empty(), "nothing is sent before Start");
+    assert_eq!(phase(&s), Some(recovery::Phase::ready()));
+    let (s, e) = run(app, State::start(), vec![dfu(ipad6()), Event::Continue]);
+    assert_eq!(e, vec![Effect::BootIpadosWithOverlay(ipad6().id)]);
+    assert_eq!(kind(app, &s), ScreenKind::WaitingForIpados);
+}
+
+#[test]
+fn skip_needs_confirmation_then_leads_into_the_install() {
+    let app = App::Installer;
+    let (s, _) = run(app, State::start(), vec![dfu(ipad6()), Event::Skip]);
+    assert_eq!(kind(app, &s), ScreenKind::SkipConfirmation);
+    let (cancelled, _) = update(app, s.clone(), Event::CancelSkip);
+    assert_eq!(kind(app, &cancelled), ScreenKind::Found);
+    let (s, e) = update(app, s, Event::ConfirmSkip);
+    assert_eq!(kind(app, &s), ScreenKind::CreateAccount);
     assert_eq!(e, vec![Effect::BootInstallEnv(ipad6().id)]);
+    // From iOS: the round into DFU mode for the install.
+    let (s, e) = run(app, State::start(), vec![seen(on(ipad6(), "16.5"), UsbMode::Normal), Event::Skip, Event::ConfirmSkip]);
+    assert_eq!(e, vec![Effect::EnterRecovery(ipad6().id)]);
+    assert!(matches!(s, State::DfuAgain { why: Again::Install, .. }));
+    // Where the installer can't go on there is nothing to skip.
+    let (s, _) = run(app, State::start(), vec![seen(ipad6(), UsbMode::Pongo), Event::Skip]);
+    assert_eq!(kind(app, &s), ScreenKind::Found);
+}
+
+#[test]
+fn a_device_asked_to_restart_goes_on_once_ios_runs() {
+    let app = App::Installer;
+    // Other modes bring the plain Found for iOS, with nothing started.
+    let (s, e) = run(app, State::start(), vec![seen(ipad6(), UsbMode::Pongo), seen(on(ipad6(), "16.5"), UsbMode::Normal)]);
+    assert!(matches!(s, State::Found { mode: UsbMode::Normal, restart: false, .. }) && e.is_empty());
+    // "Make room first" from pwned DFU mode: asked to restart, then on.
+    let (s, e) = run(app, State::start(), vec![seen(ipad6(), UsbMode::PwnedDfu), Event::MakeRoom]);
+    assert!(matches!(s, State::Found { restart: true, .. }) && e.is_empty());
+    assert_eq!(rules::found(app, &Options::default(), &ipad6(), UsbMode::PwnedDfu, true).next, rules::Next::RestartNormally);
+    let (s, _) = update(app, s, Event::Detached { id: ipad6().id });
+    assert_eq!(kind(app, &s), ScreenKind::Connect, "unplugged is unplugged");
+    let (s, e) = run(app, State::start(), vec![seen(ipad6(), UsbMode::PwnedDfu), Event::MakeRoom, seen(ipad6(), UsbMode::Recovery), seen(on(ipad6(), "16.5"), UsbMode::Normal)]);
+    assert_eq!(e, vec![Effect::EnterRecovery(ipad6().id)]);
+    assert!(matches!(s, State::DfuAgain { why: Again::Prepare, .. }));
+}
+
+#[test]
+fn pwned_dfu_leads_into_the_install() {
+    let app = App::Installer;
+    let (s, e) = run(app, State::start(), vec![seen(xr(), UsbMode::PwnedDfu), Event::Continue]);
+    assert_eq!(e, vec![Effect::BootInstallEnv(xr().id)]);
+    assert_eq!(kind(app, &s), ScreenKind::CreateAccount);
+    let mut flow = Flow::new();
+    for event in [seen(ipad6(), UsbMode::PwnedDfu), Event::Continue] {
+        flow = step(app, flow, event).0;
+    }
+    assert_eq!(flow.start_method(), Some(Start::Ibss), "nothing else starts from pwned DFU mode");
 }
 
 #[test]
@@ -144,7 +378,125 @@ fn usb_access_denied_shows_the_access_screen_from_anywhere() {
     let (s, e) = update(App::Installer, s, Event::Continue);
     assert_eq!(e, vec![Effect::RequestUsbAccess]);
     let (s, _) = update(App::Installer, s, Event::UsbAccessGranted);
-    assert_eq!(kind(App::Installer, &s), ScreenKind::WaitingForDfu);
+    assert_eq!(kind(App::Installer, &s), ScreenKind::Connect);
+}
+
+// ---- The helper app (Dopamine) ----
+
+fn dopamine() -> Ctx {
+    Ctx { options: Options { helper: Some(Helper::Dopamine), ..Options::default() }, at: Some(UsbMode::Normal) }
+}
+
+#[test]
+fn dopamine_signs_in_only_when_needed_then_waits_for_the_helper_app() {
+    let app = App::Installer;
+    let phone = on(xr(), "18.3.2");
+    let (s, e) = run(app, State::start(), vec![seen(phone.clone(), UsbMode::Normal), Event::Continue]);
+    assert_eq!(e, vec![Effect::InstallHelper(phone.id.clone())]);
+    assert_eq!(view(app, &s), (DeviceView { glyph: Glyph::Spinner, ..view(app, &s).0 }, ScreenKind::HelperInstalling));
+    // A signed copy is there, or a sign-in is stored: straight to the steps.
+    assert_eq!(kind(app, &update(app, s.clone(), Event::HelperInstalled).0), ScreenKind::HelperSteps);
+    // Else: the sign-in, the code, then the install again.
+    let (s, _) = update(app, s, Event::HelperNeedsSignIn);
+    assert_eq!(kind(app, &s), ScreenKind::HelperSignIn);
+    assert!(update(app, s.clone(), Event::Continue).1.is_empty(), "nothing to send yet");
+    let (s, e) = run(app, s, vec![Event::EditSignIn { apple_id: "me@example.com".into(), password: "secret".into() }, Event::Continue]);
+    assert_eq!(e, vec![Effect::SignIn { apple_id: "me@example.com".into(), password: "secret".into() }]);
+    assert!(update(app, s.clone(), Event::Continue).1.is_empty(), "one sign-in at a time");
+    let (refused, _) = update(app, s.clone(), Event::SignInRefused("Apple didn't accept this Apple ID or password.".into()));
+    assert!(matches!(&refused, State::HelperSignIn { problem: Some(_), busy: false, apple_id, .. } if apple_id == "me@example.com"));
+    let (s, _) = update(app, s, Event::SignInNeedsCode);
+    assert_eq!(kind(app, &s), ScreenKind::HelperCode);
+    let (s, e) = run(app, s, vec![Event::EditCode("482913".into()), Event::Continue]);
+    assert_eq!(e, vec![Effect::SubmitCode("482913".into())]);
+    let (refused, _) = update(app, s.clone(), Event::CodeRefused("Apple didn't accept this code.".into()));
+    assert!(matches!(refused, State::HelperCode { problem: Some(_), busy: false, .. }));
+    let (s, e) = update(app, s, Event::SignedIn);
+    assert_eq!(e, vec![Effect::InstallHelper(phone.id.clone())]);
+    // It fails: the reason, and again.
+    let (failed, _) = update(app, s.clone(), Event::HelperFailed("no room".into()));
+    assert_eq!(view(app, &failed).1, ScreenKind::HelperInstallFailed);
+    assert_eq!(update(app, failed, Event::Retry).1, vec![Effect::InstallHelper(phone.id.clone())]);
+    // The steps on the device: it restarts for Developer Mode; no time limit.
+    let (s, _) = update(app, s, Event::HelperInstalled);
+    assert!(crate::timeout(&s).is_none());
+    let s = run(app, s, vec![Event::Detached { id: phone.id.clone() }, seen(phone.clone(), UsbMode::Normal)]).0;
+    assert_eq!(kind(app, &s), ScreenKind::HelperSteps);
+    // The helper app answers: the split, as with any helper.
+    let (s, _) = update(app, s, Event::IpadosReady { layout: fresh() });
+    assert_eq!(kind(app, &s), ScreenKind::ChooseSplit);
+}
+
+#[test]
+fn dopamine_needs_ios_running_the_installer_leaves_recovery_but_not_dfu() {
+    let app = App::Installer;
+    let ctx = dopamine();
+    // Recovery mode: the installer restarts it, and goes on when iOS is up.
+    let found = update(app, State::start(), recovery(ipad6())).0;
+    let (s, e) = update_with(app, &ctx, found, Event::Continue);
+    assert_eq!(e, vec![Effect::PrepareRecovery(ipad6().id), Effect::RestartFromRecovery(ipad6().id)]);
+    assert_eq!(kind(app, &s), ScreenKind::Restarting);
+    assert!(crate::timeout(&s).is_some());
+    let (slow, _) = update_with(app, &ctx, s.clone(), Event::Timeout);
+    assert!(slow.slow() && crate::timeout(&slow).is_none());
+    let (s, e) = update_with(app, &ctx, s, seen(on(ipad6(), "17.7"), UsbMode::Normal));
+    assert_eq!(e, vec![Effect::InstallHelper(ipad6().id)]);
+    assert_eq!(kind(app, &s), ScreenKind::HelperInstalling);
+    // DFU mode: the user restarts it.
+    let found = update(app, State::start(), dfu(ipad6())).0;
+    let (s, e) = update_with(app, &ctx, found, Event::Continue);
+    assert!(e.is_empty() && matches!(s, State::Found { restart: true, .. }));
+    let (s, e) = update_with(app, &ctx, s, seen(on(ipad6(), "17.7"), UsbMode::Normal));
+    assert_eq!(e, vec![Effect::InstallHelper(ipad6().id)]);
+    assert_eq!(kind(app, &s), ScreenKind::HelperInstalling);
+}
+
+#[test]
+fn a_version_dopamine_does_not_take_is_caught_once_ios_tells_it() {
+    let app = App::Installer;
+    let found = update(app, State::start(), recovery(xr())).0;
+    let (s, _) = update_with(app, &dopamine(), found, Event::Continue);
+    let (s, e) = update_with(app, &dopamine(), s, seen(on(xr(), "26.1"), UsbMode::Normal));
+    assert!(e.is_empty());
+    assert_eq!(view(app, &s).1, ScreenKind::VersionUnsupported);
+}
+
+#[test]
+fn checkra1ns_helper_app_is_taken_off_after_the_split() {
+    let app = App::Installer;
+    let splitting = State::Splitting { device: on(ipad6(), "14.8"), omarchy_gb: 64, link: Link::Up, reopened: false };
+    let (_, e) = update(app, splitting, Event::SplitFinished { ok: true });
+    assert!(e.contains(&Effect::RemoveHelper(ipad6().id)), "{e:?}");
+    let splitting = State::Splitting { device: on(ipad6(), "16.5"), omarchy_gb: 64, link: Link::Up, reopened: false };
+    let (_, e) = update(app, splitting, Event::SplitFinished { ok: true });
+    assert!(!e.iter().any(|e| matches!(e, Effect::RemoveHelper(_))), "{e:?}");
+}
+
+// ---- The round into pwned DFU mode ----
+
+#[test]
+fn a_device_only_a_board_gets_into_waits_for_pwned_dfu_however_often() {
+    let app = App::Installer;
+    let phone = on(xr(), "18.3.2");
+    let ctx = Ctx { at: Some(UsbMode::Normal), ..Ctx::default() };
+    let done = State::SplitDone { device: phone.clone(), omarchy_gb: 32 };
+    let (s, e) = update_with(app, &ctx, done, Event::Continue);
+    assert!(e.is_empty(), "the installer restarts nothing here");
+    assert!(matches!(s, State::WaitPwned { failed: 0, left: false, .. }));
+    assert_eq!(kind(app, &s), ScreenKind::WaitPwned);
+    assert!(crate::timeout(&s).is_none());
+    // Whatever it passes through on its way is no result.
+    let s = run(app, s, vec![Event::Detached { id: phone.id.clone() }, dfu(xr()), Event::Detached { id: phone.id.clone() }, recovery(xr())]).0;
+    assert!(matches!(s, State::WaitPwned { failed: 0, left: true, .. }));
+    // iOS again: that try didn't work. And again.
+    let s = run(app, s, vec![seen(phone.clone(), UsbMode::Normal)]).0;
+    assert!(matches!(s, State::WaitPwned { failed: 1, left: false, .. }));
+    let s = run(app, s, vec![seen(phone.clone(), UsbMode::Normal), Event::Detached { id: phone.id.clone() }, seen(phone.clone(), UsbMode::Normal)]).0;
+    assert!(matches!(s, State::WaitPwned { failed: 2, .. }));
+    // Pwned DFU mode: the install.
+    let (s, e) = update(app, s, seen(xr(), UsbMode::PwnedDfu));
+    assert_eq!(e, vec![Effect::BootInstallEnv(phone.id)]);
+    assert_eq!(kind(app, &s), ScreenKind::CreateAccount);
 }
 
 // ---- 2 Prepare ----
@@ -242,10 +594,15 @@ fn finished_split_then_dfu_again_for_install() {
     let (s, e) = update(App::Installer, splitting(), Event::SplitFinished { ok: true });
     assert_eq!(kind(App::Installer, &s), ScreenKind::SplitDone);
     assert_eq!(e, vec![Effect::Notify("The storage is split.".into())]);
-    let (s, _) = update(App::Installer, s, Event::Continue);
+    // The device still runs iPadOS: the installer sends it into recovery
+    // mode, and the steps are up while it restarts.
+    let ctx = Ctx { at: Some(UsbMode::Normal), ..Ctx::default() };
+    let (s, e) = update_with(App::Installer, &ctx, s, Event::Continue);
+    assert_eq!(e, vec![Effect::EnterRecovery(ipad6().id)]);
+    assert!(matches!(s, State::DfuAgain { why: Again::Install, .. }));
     let (d, k) = view(App::Installer, &s);
     assert_eq!(k, ScreenKind::DfuAgain);
-    assert!(d.visible && d.rings && d.buttons.is_some(), "the device slides back in, waiting");
+    assert!(d.visible && d.glyph == Glyph::Spinner, "the device slides back in, busy");
 }
 
 // ---- 3 Install ----
@@ -381,7 +738,7 @@ fn launcher_starts_the_device_only_when_asked() {
     let (s, e) = update(App::Launcher, s, dfu(ipad6()));
     assert!(matches!(s, State::Found { .. }) && e.is_empty(), "{e:?}");
     let (gone, e) = update(App::Launcher, s.clone(), Event::Detached { id: ipad6().id });
-    assert!(matches!(gone, State::WaitingForDfu { .. }) && e.is_empty());
+    assert!(matches!(gone, State::Connect) && e.is_empty());
     // Start.
     let (s, e) = update(App::Launcher, s, Event::Continue);
     assert_eq!(e, vec![Effect::ListEntries(ipad6().id)]);
@@ -648,26 +1005,6 @@ fn only_waits_that_can_run_long_have_a_timeout() {
 }
 
 #[test]
-fn a_device_leaving_for_dfu_keeps_its_screen_for_a_while() {
-    let normal = Event::Attached { device: ipad6(), mode: UsbMode::Normal };
-    let (s, _) = run(App::Installer, State::start(), vec![normal, Event::Detached { id: ipad6().id }]);
-    assert_eq!(kind(App::Installer, &s), ScreenKind::WrongMode, "still 1.2 while the combination runs");
-    assert!(crate::timeout(&s).is_some());
-    // It comes back in DFU: found.
-    let (found, _) = update(App::Installer, s.clone(), dfu(ipad6()));
-    assert_eq!(kind(App::Installer, &found), ScreenKind::Found);
-    // It comes back in another mode: that mode's screen, the grace period
-    // over (recovery mode: the guided run, waiting for Start).
-    let (other, _) = update(App::Installer, s.clone(), Event::Attached { device: ipad6(), mode: UsbMode::Recovery });
-    assert_eq!(kind(App::Installer, &other), ScreenKind::Recovery);
-    assert!(matches!(&other, State::WaitingForDfu { leaving: None, seen, .. } if seen[0].mode == UsbMode::Recovery));
-    assert!(crate::timeout(&other).is_none());
-    // It doesn't: back to 1.1.
-    let (back, _) = update(App::Installer, s, Event::Timeout);
-    assert_eq!(kind(App::Installer, &back), ScreenKind::WaitingForDfu);
-}
-
-#[test]
 fn check_again_reads_the_storage_anew() {
     let (s, e) = update(App::Installer, choose_split(fresh()), Event::Retry);
     assert_eq!(e, vec![Effect::RefreshLayout]);
@@ -755,8 +1092,9 @@ fn reopening_the_app_on_a_ready_install_system_prepares_into_free_space() {
     let free = Layout { total_gb: 128, ipados_gb: 64, ipados_used_gb: 20, outside: Vec::new(), outside_bytes: 0 };
     let (flow, e) = step(App::Installer, with_install_system(), Event::EnvReady { layout: free });
     assert!(matches!(flow.state, State::CreateAccount { env: Some(_), .. }));
-    // Preparing starts (after the assets it needs).
-    assert!(!e.is_empty());
+    // Preparing starts once the files it needs are in (they were started
+    // when the device was found).
+    assert!(flow.write_waiting && !e.contains(&Effect::PrepareInstall));
     let (flow, _) = step(App::Installer, flow, Event::EditAccount(account()));
     let (flow, _) = step(App::Installer, flow, Event::Continue);
     assert!(matches!(flow.state, State::Installing { .. }));
@@ -805,9 +1143,10 @@ fn ipados_that_never_answers_offers_to_start_over() {
     let (flow, _) = steps(App::Installer, vec![Event::Started, dfu(ipad6()), Event::Continue]);
     assert_eq!(timeout(&flow.state), Some(std::time::Duration::from_secs(90)));
     let (flow, _) = step(App::Installer, flow, Event::Timeout);
+    // Start over: the device as it is now.
     let (flow, _) = step(App::Installer, flow, Event::Retry);
-    assert!(matches!(flow.state, State::DfuAgain { why: Again::RetryPrepare, .. }));
-    let (flow, e) = step(App::Installer, flow, dfu(ipad6()));
+    assert!(matches!(flow.state, State::Found { mode: UsbMode::Dfu, .. }));
+    let (flow, e) = step(App::Installer, flow, Event::Continue);
     // The boot again (held until the overlay is built, as always).
     let booting = e.iter().any(|e| matches!(e, Effect::BootIpadosWithOverlay(_))) || flow.boot_waiting.is_some();
     assert!(matches!(flow.state, State::WaitingForIpados { slow: false, .. }) && booting);
@@ -904,14 +1243,6 @@ fn palera1n_2_pins_cover_every_supported_host() {
     assert!(assets::PALERA1N_2_RELEASE.ends_with("v2.4"));
 }
 
-#[test]
-fn the_no_home_button_tab_draws_the_iphone_beside_the_ipad_until_a_device_is_known() {
-    let waiting = |tab| State::WaitingForDfu { tab, seen: Vec::new(), leaving: None, recovery: None };
-    assert!(view::view(App::Installer, &waiting(Sequence::VolumeSequence)).0.pair);
-    assert!(!view::view(App::Installer, &waiting(Sequence::HomePower)).0.pair);
-    assert!(!view::view(App::Installer, &waiting(Sequence::VolumeDownSide)).0.pair);
-}
-
 fn iphone() -> Other {
     Other { name: "iPhone".into(), mode: "ios".into(), held_by: None }
 }
@@ -920,10 +1251,10 @@ fn iphone() -> Other {
 fn another_device_holds_the_start_until_it_is_gone() {
     let app = App::Installer;
     let mut flow = Flow::new();
-    flow.state = State::DfuAgain { device: ipad6(), why: Again::Install, seen: None, recovery: None };
+    flow.state = State::DfuAgain { device: ipad6(), why: Again::Install, seen: None, recovery: None, again: false };
     let (flow, _) = step(app, flow, Event::Others(vec![Other { name: "iPad (6th generation)".into(), mode: "dfu".into(), held_by: None }, iphone()]));
     assert!(flow.refusing());
-    assert_eq!(view_flow(app, &flow).1, ScreenKind::SeveralInDfu);
+    assert_eq!(view_flow(app, &flow).1, ScreenKind::Several);
     // The iPad arrives in DFU: the install system's start waits.
     let (flow, effects) = step(app, flow, dfu(ipad6()));
     assert!(!effects.iter().any(|e| matches!(e, Effect::BootInstallEnv(_))), "{effects:?}");
@@ -938,7 +1269,7 @@ fn another_device_holds_the_start_until_it_is_gone() {
 fn a_held_start_is_dropped_when_the_flow_moves_on() {
     let app = App::Installer;
     let mut flow = Flow::new();
-    flow.state = State::DfuAgain { device: ipad6(), why: Again::Install, seen: None, recovery: None };
+    flow.state = State::DfuAgain { device: ipad6(), why: Again::Install, seen: None, recovery: None, again: false };
     let (flow, _) = step(app, flow, Event::Others(vec![iphone(), iphone()]));
     let (flow, _) = step(app, flow, dfu(ipad6()));
     assert_eq!(flow.held.len(), 1);
@@ -963,7 +1294,7 @@ fn the_launcher_holds_its_start_too_and_lets_go_once_the_system_starts() {
     let app = App::Launcher;
     let (flow, _) = step(app, Flow::new(), Event::Others(vec![iphone(), iphone()]));
     assert!(flow.refusing());
-    assert_eq!(view_flow(app, &flow).1, ScreenKind::SeveralInDfu);
+    assert_eq!(view_flow(app, &flow).1, ScreenKind::Several);
     // The iPad in DFU: Start doesn't go through, also not afterwards by itself.
     let (flow, _) = step(app, flow, dfu(ipad6()));
     let (flow, effects) = step(app, flow, Event::Continue);
@@ -972,7 +1303,7 @@ fn the_launcher_holds_its_start_too_and_lets_go_once_the_system_starts() {
     assert!(!effects.iter().any(|e| matches!(e, Effect::ListEntries(_))), "{effects:?}");
     // Starting again after a failure (no press) is held until they're gone.
     let mut again = flow.clone();
-    again.state = State::DfuAgain { device: ipad6(), why: Again::Retry, seen: None, recovery: None };
+    again.state = State::DfuAgain { device: ipad6(), why: Again::Retry, seen: None, recovery: None, again: false };
     let (again, _) = step(app, again, Event::Others(vec![iphone(), iphone()]));
     let (again, effects) = step(app, again, dfu(ipad6()));
     assert!(!effects.iter().any(|e| matches!(e, Effect::ListEntries(_))), "{effects:?}");
@@ -1029,7 +1360,7 @@ fn a_device_whose_work_is_over_is_free_for_other_work() {
     ] {
         assert!(over.device().is_some() && over.working().is_none(), "{over:?}");
     }
-    let found = State::Found { device: device.clone(), confirm_skip: false };
+    let found = State::Found { device: device.clone(), mode: UsbMode::Dfu, confirm_skip: false, restart: false };
     assert_eq!(found.working(), Some(&device));
     assert!(State::start().working().is_none());
 }
@@ -1065,8 +1396,6 @@ fn space_that_is_there_is_measured_in_bytes_against_orchards_least() {
     assert!(!small.has_room());
 }
 
-// ---- From recovery mode into DFU mode (R.1i–R.5i) ----
-
 fn recovery(device: Device) -> Event {
     Event::Attached { device, mode: UsbMode::Recovery }
 }
@@ -1075,12 +1404,18 @@ fn phase(s: &State) -> Option<recovery::Phase> {
     s.recovery().map(|r| r.phase.clone())
 }
 
+// ---- From recovery mode into DFU mode (rows 5 and 10) ----
+
+/// A round for the split, the device in recovery mode: the run, at Start.
+fn run_ready() -> State {
+    run(App::Installer, State::start(), vec![recovery(ipad6()), Event::Continue]).0
+}
+
 #[test]
 fn the_guided_run_from_recovery_mode_into_dfu_mode() {
     use recovery::Phase;
     let app = App::Installer;
-    let (s, e) = update(app, State::start(), recovery(ipad6()));
-    assert!(e.is_empty(), "nothing is sent before Start");
+    let s = run_ready();
     assert_eq!(phase(&s), Some(Phase::ready()));
     assert_eq!(crate::timer(&s), None);
     // Start: the device is told to start normally if the run is given up.
@@ -1095,21 +1430,21 @@ fn the_guided_run_from_recovery_mode_into_dfu_mode() {
     let (s, e) = update(app, s, Event::Timeout);
     assert_eq!(e, vec![Effect::RestartFromRecovery(ipad6().id)]);
     assert_eq!(phase(&s), Some(Phase::Restarted));
-    // Off USB: expected; the run stays, and the state notes the device gone.
+    // Off USB: expected; the run stays.
     let (s, _) = update(app, s, Event::Detached { id: ipad6().id });
     assert_eq!(phase(&s), Some(Phase::Restarted));
-    assert!(matches!(&s, State::WaitingForDfu { seen, .. } if seen.is_empty()));
     let (s, _) = update(app, s, Event::Timeout);
     assert_eq!((phase(&s), crate::timer(&s).map(|t| t.0)), (Some(Phase::LetGo), Some("recovery-let-go")));
-    assert_eq!(kind(app, &s), ScreenKind::Recovery);
-    // DFU mode: found, as from the DFU steps.
-    let (s, _) = update(app, s, dfu(ipad6()));
-    assert!(matches!(s, State::Found { .. }));
+    assert_eq!(kind(app, &s), ScreenKind::DfuAgain);
+    // DFU mode: the helper is started.
+    let (s, e) = update(app, s, dfu(ipad6()));
+    assert_eq!(e, vec![Effect::BootIpadosWithOverlay(ipad6().id)]);
+    assert_eq!(kind(app, &s), ScreenKind::WaitingForIpados);
 }
 
 /// The run of the iPad 6 just after its restart.
 fn restarted() -> State {
-    let s = run(App::Installer, State::start(), vec![recovery(ipad6()), Event::Continue, Event::Timeout, Event::Timeout, Event::Detached { id: ipad6().id }]).0;
+    let s = run(App::Installer, run_ready(), vec![Event::Continue, Event::Timeout, Event::Timeout, Event::Detached { id: ipad6().id }]).0;
     assert_eq!(phase(&s), Some(recovery::Phase::Restarted));
     s
 }
@@ -1120,17 +1455,28 @@ fn a_run_that_comes_back_in_recovery_mode_offers_it_again() {
     let (s, e) = update(App::Installer, s, recovery(ipad6()));
     assert!(e.is_empty());
     assert_eq!(phase(&s), Some(recovery::Phase::Ready { again: true, problem: None }));
-    assert_eq!(kind(App::Installer, &s), ScreenKind::Recovery);
     // And again from Start.
     let (s, e) = update(App::Installer, s, Event::Continue);
     assert_eq!((phase(&s), e), (Some(recovery::Phase::GetReady), vec![Effect::PrepareRecovery(ipad6().id)]));
 }
 
 #[test]
-fn a_run_that_starts_ipados_instead_leaves_the_run() {
-    let (s, _) = update(App::Installer, restarted(), Event::Attached { device: ipad6(), mode: UsbMode::Normal });
-    assert_eq!(phase(&s), None);
-    assert_eq!(kind(App::Installer, &s), ScreenKind::WrongMode);
+fn a_run_that_starts_ipados_instead_is_sent_into_recovery_again() {
+    let app = App::Installer;
+    // No buttons held any more: the device came back in iOS.
+    let waiting = run(app, restarted(), vec![Event::Timeout, Event::Timeout]).0;
+    assert_eq!(phase(&waiting), Some(recovery::Phase::Waiting));
+    let (s, e) = update(app, waiting, seen(ipad6(), UsbMode::Normal));
+    assert_eq!(e, vec![Effect::EnterRecovery(ipad6().id)]);
+    // Back in recovery mode: the steps, saying that it didn't work.
+    let (s, e) = update(app, s, recovery(ipad6()));
+    assert!(e.is_empty());
+    assert_eq!(phase(&s), Some(recovery::Phase::Ready { again: true, problem: None }));
+    // The same after the run had ended.
+    let ended = run(app, restarted(), vec![Event::Timeout, Event::Timeout, Event::Timeout]).0;
+    assert_eq!(phase(&ended), None);
+    let s = run(app, ended, vec![seen(ipad6(), UsbMode::Normal), recovery(ipad6())]).0;
+    assert_eq!(phase(&s), Some(recovery::Phase::Ready { again: true, problem: None }));
 }
 
 #[test]
@@ -1140,23 +1486,20 @@ fn a_run_that_shows_nothing_for_long_ends() {
     assert_eq!(phase(&s), Some(recovery::Phase::Waiting));
     assert_eq!(crate::timer(&s), Some(("recovery-waiting", recovery::WAITING)));
     assert_eq!(recovery::LET_GO, std::time::Duration::from_secs(12));
-    // Back in recovery while waiting: R.5.
+    // Back in recovery while waiting: the steps again.
     let (back, _) = update(App::Installer, s.clone(), recovery(ipad6()));
     assert_eq!(phase(&back), Some(recovery::Phase::Ready { again: true, problem: None }));
     // Late DFU mode still counts.
-    assert!(matches!(update(App::Installer, s.clone(), dfu(ipad6())).0, State::Found { .. }));
+    assert_eq!(kind(App::Installer, &update(App::Installer, s.clone(), dfu(ipad6())).0), ScreenKind::WaitingForIpados);
     let (s, _) = update(App::Installer, s, Event::Timeout);
     assert_eq!(phase(&s), None);
-    // Still gone: the DFU steps again, after the usual grace for a device that left.
-    let (s, _) = update(App::Installer, s, Event::Timeout);
-    assert_eq!(kind(App::Installer, &s), ScreenKind::WaitingForDfu);
+    assert!(matches!(s, State::DfuAgain { .. }), "the round stays, whatever the device does next");
 }
 
 #[test]
 fn stop_goes_back_to_start_until_the_restart_went_out() {
     let app = App::Installer;
-    let ready = update(app, State::start(), recovery(ipad6())).0;
-    let get_ready = update(app, ready.clone(), Event::Continue).0;
+    let get_ready = update(app, run_ready(), Event::Continue).0;
     assert_eq!(phase(&update(app, get_ready.clone(), Event::Cancel).0), Some(recovery::Phase::ready()));
     let hold = update(app, get_ready, Event::Timeout).0;
     let (stopped, e) = update(app, hold, Event::Cancel);
@@ -1169,17 +1512,16 @@ fn stop_goes_back_to_start_until_the_restart_went_out() {
 #[test]
 fn unplugged_before_the_restart_the_run_is_over() {
     let app = App::Installer;
-    let hold = run(app, State::start(), vec![recovery(ipad6()), Event::Continue, Event::Timeout]).0;
+    let hold = run(app, run_ready(), vec![Event::Continue, Event::Timeout]).0;
     let (s, e) = update(app, hold, Event::Detached { id: ipad6().id });
     assert!(e.is_empty(), "no restart for a device that is gone");
     assert_eq!(phase(&s), None);
-    assert_eq!(crate::timer(&s).map(|t| t.0), Some("dfu-leaving"));
 }
 
 #[test]
 fn a_command_that_fails_shows_why_and_offers_start_again() {
     let app = App::Installer;
-    let get_ready = run(app, State::start(), vec![recovery(ipad6()), Event::Continue]).0;
+    let get_ready = run(app, run_ready(), vec![Event::Continue]).0;
     let (s, _) = update(app, get_ready, Event::RecoveryFailed("the device did not answer".into()));
     assert_eq!(phase(&s), Some(recovery::Phase::Ready { again: false, problem: Some("the device did not answer".into()) }));
 }
@@ -1188,7 +1530,7 @@ fn a_command_that_fails_shows_why_and_offers_start_again() {
 fn another_device_before_the_restart_goes_back_to_start() {
     let app = App::Installer;
     let mut flow = Flow::new();
-    for event in [recovery(ipad6()), Event::Continue, Event::Timeout] {
+    for event in [recovery(ipad6()), Event::Continue, Event::Continue, Event::Timeout] {
         flow = step(app, flow, event).0;
     }
     assert_eq!(phase(&flow.state), Some(recovery::Phase::Hold));
@@ -1200,32 +1542,39 @@ fn another_device_before_the_restart_goes_back_to_start() {
 }
 
 #[test]
-fn two_devices_get_no_run() {
-    let (s, _) = run(App::Installer, State::start(), vec![recovery(ipad6()), Event::Attached { device: ipad7(), mode: UsbMode::Normal }]);
-    assert_eq!(phase(&s), None);
-}
-
-#[test]
-fn dfu_mode_again_from_recovery_mode_goes_on_with_its_reason() {
+fn the_second_round_ends_in_the_install_from_dfu_or_pwned_dfu() {
     let app = App::Installer;
-    let again = State::DfuAgain { device: ipad6(), why: Again::Install, seen: None, recovery: None };
-    let (s, _) = update(app, again, recovery(ipad6()));
+    let again = State::DfuAgain { device: ipad6(), why: Again::Install, seen: None, recovery: None, again: false };
+    let (s, _) = update(app, again.clone(), recovery(ipad6()));
     assert_eq!(phase(&s), Some(recovery::Phase::ready()));
-    assert_eq!(kind(app, &s), ScreenKind::DfuAgain, "3.1's own header stays");
+    assert_eq!(kind(app, &s), ScreenKind::DfuAgain);
     let s = run(app, s, vec![Event::Continue, Event::Timeout, Event::Timeout, Event::Detached { id: ipad6().id }, Event::Timeout]).0;
     assert_eq!(phase(&s), Some(recovery::Phase::LetGo));
     let (s, e) = update(app, s, dfu(ipad6()));
     assert!(matches!(s, State::CreateAccount { env: None, .. }));
     assert_eq!(e, vec![Effect::BootInstallEnv(ipad6().id)]);
+    // Pwned DFU mode ends this round too, but never the one for the split.
+    assert_eq!(update(app, again, seen(ipad6(), UsbMode::PwnedDfu)).1, vec![Effect::BootInstallEnv(ipad6().id)]);
+    let split = State::DfuAgain { device: ipad6(), why: Again::Prepare, seen: None, recovery: None, again: false };
+    let (s, e) = update(app, split, seen(ipad6(), UsbMode::PwnedDfu));
+    assert!(e.is_empty() && matches!(s, State::DfuAgain { .. }));
 }
 
 #[test]
-fn the_launcher_gets_the_same_run() {
+fn the_launcher_gets_the_same_entry_and_run() {
     let app = App::Launcher;
-    let s = run(app, State::start(), vec![recovery(ipad6()), Event::Continue, Event::Timeout, Event::Timeout, Event::Detached { id: ipad6().id }, Event::Timeout]).0;
+    let ipad = on(ipad6(), "16.5");
+    let (s, e) = run(app, State::start(), vec![seen(ipad.clone(), UsbMode::Normal), Event::Continue]);
+    assert_eq!(e, vec![Effect::EnterRecovery(ipad.id.clone())]);
+    let s = run(app, s, vec![recovery(ipad6()), Event::Continue, Event::Timeout, Event::Timeout, Event::Detached { id: ipad.id.clone() }, Event::Timeout]).0;
     assert_eq!(phase(&s), Some(recovery::Phase::LetGo));
     let (s, e) = update(app, s, dfu(ipad6()));
-    assert!(matches!(s, State::Found { .. }) && e.is_empty(), "the launcher still waits for Start in Found");
+    assert_eq!(e, vec![Effect::ListEntries(ipad.id)]);
+    assert_eq!(kind(app, &s), ScreenKind::Launching);
+    // A device only a board gets into: the launcher waits for pwned DFU mode.
+    let (s, e) = run(app, State::start(), vec![seen(on(xr(), "18.3.2"), UsbMode::Normal), Event::Continue]);
+    assert!(e.is_empty() && matches!(s, State::WaitPwned { .. }));
+    assert_eq!(update(app, s, seen(xr(), UsbMode::PwnedDfu)).1, vec![Effect::ListEntries(xr().id)]);
 }
 
 #[test]

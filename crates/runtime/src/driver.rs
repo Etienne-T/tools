@@ -199,6 +199,10 @@ impl<O: Observer> Driver<O> {
                     | Effect::BootEntry(_)
                     | Effect::PrepareRecovery(_)
                     | Effect::RestartFromRecovery(_)
+                    | Effect::EnterRecovery(_)
+                    | Effect::Restart(_)
+                    | Effect::InstallHelper(_)
+                    | Effect::RemoveHelper(_)
             );
             if acts_on_device && !self.live {
                 self.observer.problem(&format!("not live: skipped {effect:?} (run with --live to act on the device)"));
@@ -236,6 +240,16 @@ impl<O: Observer> Driver<O> {
                 Effect::RestartFromRecovery(id) => crate::recovery_mode::spawn(id, true, self.events.clone()),
                 Effect::BootInstallEnv(_) | Effect::BootIpadosWithOverlay(_) => {
                     self.executor.run(&effect, next.state.device())
+                }
+                // Work the flow asks for that nothing does yet: the flow
+                // goes on when the device gets there another way (a restart
+                // into recovery mode by hand), and the helper app says so.
+                Effect::EnterRecovery(_) | Effect::Restart(_) | Effect::RemoveHelper(_) => {
+                    self.observer.problem(&format!("not built yet: {effect:?}"));
+                }
+                Effect::InstallHelper(_) | Effect::SignIn { .. } | Effect::SubmitCode(_) => {
+                    self.observer.problem(&format!("not built yet: {effect:?}"));
+                    let _ = self.events.send(Event::HelperFailed("This build can't install the helper app with Dopamine yet.".into()));
                 }
                 effect if self.fetch => self.executor.run(&effect, next.state.device()),
                 _ => {}

@@ -1015,6 +1015,10 @@ pub fn run(app: Kind) {
                     }
                 })
                 .detach();
+                // The installer's window opens with Welcome.
+                if !launcher {
+                    let _ = handle.events.send(Event::Welcome);
+                }
                 Installer {
                     app: if launcher { orchard_flow::App::Launcher } else { orchard_flow::App::Installer },
                     flow: Flow::new(),

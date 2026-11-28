@@ -568,7 +568,7 @@ fn state_name(state: &State) -> String {
     kebab(&format!("{state:?}"))
 }
 
-/// A type's name in --json: `WaitingForDfu` is `waiting-for-dfu`.
+/// A type's name in --json: `DfuAgain` is `dfu-again`.
 fn kebab(debug: &str) -> String {
     let name: String = debug.chars().take_while(|c| c.is_alphanumeric()).collect();
     let mut out = String::new();
@@ -714,6 +714,16 @@ impl Waiting {
 
 /// A device is connected, but in another mode than DFU (the app's 1.2): its
 /// name, the mode it is in, and the steps for its own buttons.
+/// How a found device is: "in DFU mode", "running iPadOS".
+fn found_in(mode: UsbMode) -> &'static str {
+    match mode {
+        UsbMode::Dfu => "in DFU mode",
+        UsbMode::PwnedDfu => "in pwned DFU mode",
+        UsbMode::Recovery => "in recovery mode",
+        _ => orchard_flow::for_device("running iPadOS"),
+    }
+}
+
 fn wrong_mode(out: &mut Out, seen: &Seen, wait: u64) {
     let mode = match seen.mode {
         UsbMode::Recovery => "recovery mode",
@@ -959,7 +969,7 @@ impl Shared {
                 orchard_flow::for_device("Starting your iPad didn't work").to_owned(),
                 format!("Put it in DFU mode again, the same way as before. {} then tries again.", orchard_flow::app_name(self.app)),
             ),
-            Again::Split => (
+            Again::Split | Again::Prepare => (
                 orchard_flow::for_device("Put your iPad in DFU mode again").to_owned(),
                 orchard_flow::for_device(&format!("The installer then starts your iPad to split the storage between iPadOS and {name}.")).to_owned(),
             ),
@@ -1072,30 +1082,22 @@ impl Shared {
         let run = flow.state.recovery().filter(|_| out.term.tty);
         self.guide_ended = run.is_none() && self.guided.take().is_some();
         match &flow.state {
-            State::WaitingForDfu { .. } if run.is_some() => {
-                if first {
-                    self.waiting = Waiting::new();
-                }
-                // No steps of the other kinds while it shows.
-                self.waiting.shown = true;
-                self.waiting.seen = None;
-                let run = run.expect("checked").clone();
-                self.guide(out, &run, |out| mode_header(out, &run.device, "recovery mode"));
-            }
-            State::WaitingForDfu { seen, .. } => {
+            State::Connect => {
                 if first || self.guide_ended {
                     self.waiting = Waiting::new();
                 }
-                // A device that is connected in another mode gets its own
-                // steps, once per device and mode.
-                if let Some(seen) = seen.last() {
-                    let now = (seen.device.id.0.clone(), seen.mode);
-                    if self.waiting.seen.as_ref() != Some(&now) {
-                        self.waiting.seen = Some(now);
-                        self.waiting.shown = true;
-                        self.waiting.sequence = Some(seen.device.sequence);
-                        wrong_mode(out, seen, self.wait);
-                    }
+            }
+            // A device the flow can't go on with as it is: its own steps
+            // into DFU mode, once per device and mode.
+            State::Found { device, mode, restart, .. }
+                if !orchard_flow::rules::found(self.app, &flow.options, device, *mode, *restart).can_continue =>
+            {
+                let now = (device.id.0.clone(), *mode);
+                if self.waiting.seen.as_ref() != Some(&now) {
+                    self.waiting.seen = Some(now);
+                    self.waiting.shown = true;
+                    self.waiting.sequence = Some(device.sequence);
+                    wrong_mode(out, &Seen { device: device.clone(), mode: *mode }, self.wait);
                 }
             }
             State::Unsupported { device } => {
@@ -1104,7 +1106,7 @@ impl Shared {
                 out.muted("Supported devices: https://github.com/OrchardLinux/orchard/blob/main/docs/compatibility.md");
                 return Next::Exit(finish(out, Exit::Unsupported, "unsupported", &device.name));
             }
-            State::SeveralInDfu { .. } if first => {
+            State::Several { .. } if first => {
                 out.term.live(None);
                 out.warn(orchard_flow::SEVERAL_TITLE);
                 out.sub(self.unplug_hint());
@@ -1278,14 +1280,30 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
             Next::Go { first } => first,
         };
         match &flow.state {
-            State::WaitingForDfu { .. } | State::SeveralInDfu { .. } | State::Unsupported { .. } => {}
+            State::Connect | State::Several { .. } | State::Unsupported { .. } => {}
+            // The window's steps for these; the terminal has none of its own yet.
+            State::Restarting { .. } | State::HelperInstalling { .. } | State::HelperSignIn { .. } | State::HelperCode { .. } | State::HelperSteps { .. } => {}
+            State::HelperInstallFailed { reason, .. } => {
+                if first {
+                    out.term.live(None);
+                    out.fail(reason);
+                }
+            }
+            State::WaitPwned { .. } => {
+                if first {
+                    out.term.live(None);
+                    out.sub(orchard_flow::for_device("Put your iPad in pwned DFU mode with your board."));
+                    out.term.live_restart(vec![s("Waiting for it in pwned DFU mode", SUB)]);
+                }
+            }
             State::UsbAccessNeeded => {
                 if first {
                     out.warn("This computer needs to allow USB access for the device. Approving it asks for your password.");
                     send(Event::Continue);
                 }
             }
-            State::Found { device, .. } => {
+            // One the flow can't go on with shows its steps (Shared::see).
+            State::Found { device, mode, restart, .. } if orchard_flow::rules::found(App::Installer, &flow.options, device, *mode, *restart).can_continue => {
                 // The kernel built here is one platform's: on a board of
                 // another the release's own would go in without a word.
                 if let Some(layer) = kernel.as_ref().filter(|layer| !layer.boards.contains(&device.board)) {
@@ -1299,7 +1317,7 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
                     found = true;
                     shared.waiting.shown = false;
                     out.term.live(None);
-                    out.ok(format!("{} in DFU mode", device.name));
+                    out.ok(format!("{} {}", device.name, found_in(*mode)));
                     // Resizing is opt-in: --split, or yes to the question.
                     let resize = args.split.is_some() || {
                         let q = vec![s(orchard_flow::for_device("  Resize iPadOS first? "), FG), s(format!("Without resizing, {name} goes into the existing split. "), MUTED), s("[y/N] ", MUTED)];
@@ -1314,6 +1332,7 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
                     }
                 }
             }
+            State::Found { .. } => {}
             State::WaitingForIpados { slow, .. } => {
                 shared.starting(&mut out, &flow, first);
                 if *slow && !slow_said {
@@ -1675,10 +1694,10 @@ pub fn launch(global: &Global, args: &LaunchArgs) -> ExitCode {
                     send(Event::Continue);
                 }
             }
-            State::Found { device, .. } => {
+            State::Found { device, mode, restart, .. } if orchard_flow::rules::found(App::Launcher, &flow.options, device, *mode, *restart).can_continue => {
                 if first {
                     out.term.live(None);
-                    out.ok(format!("{} in DFU mode", device.name));
+                    out.ok(format!("{} {}", device.name, found_in(*mode)));
                     // Running the command is the go-ahead; the window asks.
                     send(Event::Continue);
                 }
@@ -1829,7 +1848,8 @@ mod tests {
 
     #[test]
     fn state_names_are_kebab_case() {
-        assert_eq!(state_name(&State::start()), "waiting-for-dfu");
+        assert_eq!(state_name(&State::start()), "connect");
+        assert_eq!(state_name(&State::UsbAccessNeeded), "usb-access-needed");
     }
 
     #[test]
@@ -1877,6 +1897,8 @@ mod tests {
             model: orchard_flow::Model::IpadHome,
             sequence,
             support: orchard_flow::Support::Supported,
+            os: orchard_flow::OsVersion::Unknown,
+            routes: orchard_flow::Routes::default(),
         };
         Run { device, phase }
     }
