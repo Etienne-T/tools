@@ -38,21 +38,36 @@ fn attached(mode: UsbMode) -> Event {
     Event::Attached { device: seen(mode), mode }
 }
 
+/// The split ran in this demo: it erased what was after iPadOS.
+static SPLIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// An earlier system after iPadOS, which a split or an install erases.
+fn earlier_system(gb: u32) -> Vec<Partition> {
+    vec![
+        Partition { name: "BOOT".into(), filesystem: "FAT32".into(), gb: 1 },
+        Partition { name: "omarchy-a".into(), filesystem: "ext4".into(), gb: gb.saturating_sub(1) },
+    ]
+}
+
 /// What iPadOS reports before the split: 128 GB, 41 GB used.
+/// ORCHARD_DEMO_EXISTING=1: an earlier system of 32 GB is there, so the
+/// split asks before it erases it.
 fn ipados_layout() -> Layout {
+    if std::env::var_os("ORCHARD_DEMO_EXISTING").is_some() && !SPLIT.load(std::sync::atomic::Ordering::Relaxed) {
+        return Layout { total_gb: 128, ipados_gb: 96, ipados_used_gb: 41, outside: earlier_system(32), outside_bytes: 0 };
+    }
     Layout { total_gb: 128, ipados_gb: 128, ipados_used_gb: 41, outside: Vec::new(), outside_bytes: 0 }
 }
 
-/// What the install system reports after the split.
+/// What the install system reports: empty space after a split, which asked
+/// about erasing by itself; the earlier system where the split was skipped,
+/// so the install asks.
 fn env_layout(omarchy_gb: u32) -> Layout {
     Layout {
         total_gb: 128,
         ipados_gb: 128 - omarchy_gb,
         ipados_used_gb: 41,
-        outside: vec![
-            Partition { name: "BOOT".into(), filesystem: "FAT32".into(), gb: 1 },
-            Partition { name: "omarchy-a".into(), filesystem: "ext4".into(), gb: omarchy_gb.saturating_sub(1) },
-        ],
+        outside: if SPLIT.load(std::sync::atomic::Ordering::Relaxed) { Vec::new() } else { earlier_system(omarchy_gb) },
         outside_bytes: 0,
     }
 }
@@ -142,6 +157,7 @@ pub fn run(app: App, mut observer: impl Observer, input: Receiver<Event>, _event
                         due.push((at(1.), Event::SplitRefused("The requested size exceeds the contiguous space available after APFS.".into())));
                         due.push((at(2.), Event::IpadosReady { layout: ipados_layout() }));
                     } else {
+                        SPLIT.store(true, std::sync::atomic::Ordering::Relaxed);
                         due.push((at(8.), Event::SplitFinished { ok: true }));
                     }
                 }
