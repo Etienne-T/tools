@@ -120,11 +120,10 @@ pub fn steps(run: &Run, seconds: f32, waits: bool, cx: &mut Context<Installer>) 
                 .child(countdown(progress.clamp(0., 1.), c(color))),
             // Pressed, or not to be pressed yet: its shape, without a press.
             (None, 0, _) if running || waits => row.child(
+                // No border: dimmed over its own fill it would stand out.
                 div()
-                    .px(px(11.))
-                    .py(px(1.))
-                    .border_1()
-                    .border_color(c(BLUE))
+                    .px(px(12.))
+                    .py(px(2.))
                     .bg(c(BLUE))
                     .text_size(px(14.))
                     .font_weight(FontWeight::SEMIBOLD)
