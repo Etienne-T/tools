@@ -258,6 +258,12 @@ impl Watcher {
         self.normal.get(id)
     }
 
+    /// The UDID of `id` while it runs iPadOS: what usbmuxd and lockdown
+    /// know it by.
+    pub fn udid(&self, id: &DeviceId) -> Option<String> {
+        self.normal.get(id).and_then(|usb| usb.identity.udid.clone())
+    }
+
     /// Notes what a device running iPadOS said about itself (its model and,
     /// when it tells, its ECID), so it is recognised without a DFU sighting.
     pub fn learn(&mut self, udid: &str, answers: lockdown::Answers) {

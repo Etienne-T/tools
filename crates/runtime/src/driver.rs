@@ -156,12 +156,44 @@ pub fn start(options: Options, observer: impl Observer) -> Result<Handle> {
         jobs: installing::spawn(executor.clone(), tx.clone()),
         launcher_jobs: crate::launcher::spawn(executor.clone(), tx.clone()),
         companion_jobs: companion::spawn(tx.clone(), options.cache.join("logs")),
+        udids: Default::default(),
         executor,
         events: tx,
         observer,
     };
     std::thread::spawn(move || driver.run(catalog, rx));
     Ok(handle)
+}
+
+/// Sends a device running iOS into recovery mode, on a thread of its own.
+/// A device that is locked or hasn't trusted this computer yet is asked
+/// again for a minute; why it didn't go comes back as Event::RecoveryFailed.
+fn enter_recovery(udid: Option<String>, events: Sender<Event>) {
+    std::thread::spawn(move || {
+        let Some(udid) = udid else {
+            let _ = events.send(Event::RecoveryFailed("the device is not known to usbmuxd".into()));
+            return;
+        };
+        let socket = std::path::Path::new(crate::usbmux::SOCKET);
+        let mut told = false;
+        for _ in 0..20 {
+            match crate::lockdown::enter_recovery(socket, &udid) {
+                Ok(()) => {
+                    eprintln!("{} lockdown: restart into recovery mode sent", crate::install::stamp());
+                    return;
+                }
+                // Off USB: it has left iOS.
+                Err(e) if e.code == orchard_cache::Code::NotFound => return,
+                Err(e) => {
+                    eprintln!("{} lockdown: restart into recovery mode: {e}", crate::install::stamp());
+                    if !std::mem::replace(&mut told, true) {
+                        let _ = events.send(Event::RecoveryFailed(e.to_string()));
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_secs(3));
+        }
+    });
 }
 
 struct Driver<O: Observer> {
@@ -174,6 +206,8 @@ struct Driver<O: Observer> {
     jobs: Sender<Job>,
     launcher_jobs: Sender<crate::launcher::Job>,
     companion_jobs: Sender<CompanionJob>,
+    /// The UDID each device had while it ran iOS, for what is asked of it there.
+    udids: std::collections::BTreeMap<orchard_flow::DeviceId, String>,
     observer: O,
 }
 
@@ -244,7 +278,8 @@ impl<O: Observer> Driver<O> {
                 // Work the flow asks for that nothing does yet: the flow
                 // goes on when the device gets there another way (a restart
                 // into recovery mode by hand), and the helper app says so.
-                Effect::EnterRecovery(_) | Effect::Restart(_) | Effect::RemoveHelper(_) => {
+                Effect::EnterRecovery(id) => enter_recovery(self.udids.get(&id).cloned(), self.events.clone()),
+                Effect::Restart(_) | Effect::RemoveHelper(_) => {
                     self.observer.problem(&format!("not built yet: {effect:?}"));
                 }
                 Effect::InstallHelper(_) | Effect::SignIn { .. } | Effect::SubmitCode(_) => {
@@ -400,6 +435,13 @@ impl<O: Observer> Driver<O> {
                             }
                         }
                         let seen_events = watcher.see(&catalog, &named);
+                        for seen in &seen_events {
+                            if let Event::Attached { device, mode: UsbMode::Normal } = seen {
+                                if let Some(udid) = watcher.udid(&device.id) {
+                                    self.udids.insert(device.id.clone(), udid);
+                                }
+                            }
+                        }
                         // Other Apple devices besides the one being worked on:
                         // neither app goes on until they're gone.
                         {

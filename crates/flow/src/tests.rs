@@ -311,6 +311,20 @@ fn continue_from_ios_restarts_into_recovery_and_the_guided_run_follows() {
 }
 
 #[test]
+fn a_device_that_cannot_be_sent_into_recovery_says_why_until_it_goes() {
+    let app = App::Installer;
+    let ipad = on(ipad6(), "16.5");
+    let mut flow = Flow::new();
+    for event in [seen(ipad.clone(), UsbMode::Normal), Event::Continue, Event::RecoveryFailed("the device has not trusted this computer".into())] {
+        flow = step(app, flow, event).0;
+    }
+    assert!(flow.enter_problem.is_some());
+    // It leaves iOS: on its way.
+    let (flow, _) = step(app, flow, Event::Detached { id: ipad.id.clone() });
+    assert!(flow.enter_problem.is_none());
+}
+
+#[test]
 fn continue_from_recovery_starts_at_the_steps_and_from_dfu_at_once() {
     let app = App::Installer;
     let (s, e) = run(app, State::start(), vec![recovery(ipad6()), Event::Continue]);

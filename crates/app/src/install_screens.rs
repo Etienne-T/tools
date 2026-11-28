@@ -617,6 +617,12 @@ fn dfu_again(installer: &mut Installer, device: &orchard_flow::Device, why: orch
         }
         div().w_full().text_size(px(13.)).line_height(px(19.)).text_color(c(AMBER)).child(orchard_flow::for_device(&format!("Starting your iPad didn't work. {text}")))
     });
+    // Locked, or not trusted yet: the installer keeps asking it meanwhile.
+    let reason = reason.or_else(|| {
+        installer.flow.enter_problem.as_ref().map(|_| {
+            div().w_full().text_size(px(13.)).line_height(px(19.)).text_color(c(AMBER)).child(orchard_flow::for_device("Unlock your iPad and tap Trust, so the installer can restart it."))
+        })
+    });
     let at = match (&run, seen) {
         (Some(_), _) | (_, Some(UsbMode::Recovery)) => "recovery mode",
         (_, Some(UsbMode::Dfu)) => "DFU mode",
