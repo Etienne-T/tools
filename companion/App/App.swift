@@ -1,8 +1,10 @@
-// The companion app: read-only status on the iPad while the installer on
-// the computer splits the storage (designs 2.7, 2.7b, 2.8 and 2.9). It reads the
-// helper's status file and has no controls. UIKit, for iOS 12 and later.
+// The companion app's screens: read-only status on the iPad while the installer
+// on the computer splits the storage (designs 2.7, 2.7b, 2.8 and 2.9), read from
+// the helper's status file. Inside the Dopamine app (EmbeddedApp.swift) the
+// Storage access page stands before them. UIKit, for iOS 12 and later.
 import UIKit
 
+/// The status file of the helper the overlay starts (AppDelegate.swift).
 private let statusPath = "/var/run/orchard-companion/status.json"
 #if targetEnvironment(simulator)
 // The simulator reads a status file the developer writes, to check the screens.
@@ -33,6 +35,7 @@ private extension UIColor {
     static let accent = UIColor(0x7aa2f7)
     static let ok = UIColor(0x9ece6a)
     static let amber = UIColor(0xe0af68)
+    static let red = UIColor(0xf7768e)
 }
 
 private func sans(_ size: CGFloat, semibold: Bool = false) -> UIFont {
@@ -196,7 +199,10 @@ private func splitting(minutes: UILabel) -> UIView {
     rules.spacing = 16
     let box = framed(rules, UIColor.amber.withAlphaComponent(0.05), UIColor.amber.withAlphaComponent(0.32), vertical: 24, horizontal: 24)
     box.translatesAutoresizingMaskIntoConstraints = false
-    box.widthAnchor.constraint(equalToConstant: 500).isActive = true
+    // 500 wide where the screen has the room.
+    let width = box.widthAnchor.constraint(equalToConstant: 500)
+    width.priority = .defaultHigh
+    width.isActive = true
     return column([badge(.accent, 0.08, fixed(Spinner(), 40, 40)),
                    heading("Splitting the storage", "This can take around 30 minutes. Your computer shows how it's going."),
                    minutes, box])
@@ -208,13 +214,87 @@ private func done() -> UIView {
             heading("Done on your iPad", "The storage is split. Continue on your computer.")])
 }
 
-/// Shows the screen for the helper's status, read every second.
+/// A button that runs `action`.
+private final class ActionButton: UIButton {
+    private let action: () -> Void
+
+    init(_ title: String, action: @escaping () -> Void) {
+        self.action = action
+        super.init(frame: .zero)
+        backgroundColor = .accent
+        setAttributedTitle(NSAttributedString(string: title, attributes: [.font: sans(17, semibold: true), .foregroundColor: UIColor.background]), for: .normal)
+        translatesAutoresizingMaskIntoConstraints = false
+        heightAnchor.constraint(equalToConstant: 48).isActive = true
+        widthAnchor.constraint(equalToConstant: 200).isActive = true
+        addTarget(self, action: #selector(tapped), for: .touchUpInside)
+    }
+    required init?(coder: NSCoder) { nil }
+
+    @objc private func tapped() { action() }
+}
+
+/// Some devices restart their screen once before access; nothing can open the app again
+/// then, and what that restart was for holds only about 20 seconds.
+private func reopenNotice() -> UIView {
+    framed(label("If Orchard Installer doesn’t open again by itself, reopen it within 20 seconds.", sans(15), .body, lineSpacing: 6, center: true),
+           UIColor.amber.withAlphaComponent(0.05), UIColor.amber.withAlphaComponent(0.32), vertical: 10, horizontal: 16)
+}
+
+/// Storage access (the app inside Dopamine): with Continue, then with the spinner while
+/// access is obtained.
+private func storageAccess(working: Bool, proceed: @escaping () -> Void) -> UIView {
+    let steps = UIStackView(arrangedSubviews: ["The screen restarts and open apps close", "Unlock the device when it is back",
+                                               "Orchard Installer opens again by itself"].map {
+        row([label("→", mono(15), .accent), label($0, sans(16, semibold: true), .rule)], spacing: 12)
+    })
+    steps.axis = .vertical
+    steps.alignment = .leading
+    steps.spacing = 12
+    var views = [working ? badge(.accent, 0.08, fixed(Spinner(), 40, 40)) : badge(.accent, 0.12, label("→", mono(34), .accent)),
+                 heading("Storage access", "Orchard Installer needs access to your device’s storage. This takes about a minute."),
+                 steps, reopenNotice()]
+    if !working { views.append(ActionButton("Continue", action: proceed)) }
+    return column(views)
+}
+
+private func accessFailed(retry: @escaping () -> Void) -> UIView {
+    column([badge(.red, 0.12, icon("triangle-alert", 38)),
+            heading("Couldn’t get storage access", "Your storage was not changed."),
+            reopenNotice(), ActionButton("Try again", action: retry)])
+}
+
+/// Shows the screen for the helper's status, read every second. Inside the Dopamine app
+/// the Storage access page shows instead until access is there.
 final class StatusController: UIViewController {
+    /// Where storage access stands. `.open`: nothing stands before the status screens.
+    /// `.checking`: access is there and the helper is being put in place.
+    enum Gate { case open, checking, ask, working, failed }
+    var gate: Gate {
+        didSet {
+            guard isViewLoaded, gate != oldValue else { return }
+            render()
+            refresh()
+        }
+    }
+    /// Continue and Try again on the Storage access page.
+    var proceed: () -> Void = {}
+    var retry: () -> Void = {}
+
+    /// The status file's contents. Called off the main thread and only while the gate is open.
+    private let read: () -> Data?
+    private let reading = DispatchQueue(label: "org.orchardlinux.companion.status")
     private var status: Status?
     private var shown: String?
     private let content = UIView()
     private let minutes = label("", mono(14), .faint)
     private var timer: Timer?
+
+    init(gate: Gate = .open, read: @escaping () -> Data? = { FileManager.default.contents(atPath: readPath) }) {
+        self.gate = gate
+        self.read = read
+        super.init(nibName: nil, bundle: nil)
+    }
+    required init?(coder: NSCoder) { nil }
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
@@ -222,31 +302,37 @@ final class StatusController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = .background
         let footer = label("Orchard Installer", mono(12), .faint, center: true)
+        // A phone's screen has no room for the iPad's margin.
+        let margin: CGFloat = min(UIScreen.main.bounds.width, UIScreen.main.bounds.height) < 600 ? 24 : 72
         for v in [content, footer] { v.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(v) }
         NSLayoutConstraint.activate([
             content.topAnchor.constraint(equalTo: view.topAnchor),
-            content.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 72),
-            content.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -72),
+            content.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: margin),
+            content.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -margin),
             content.bottomAnchor.constraint(equalTo: footer.topAnchor),
             footer.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             footer.heightAnchor.constraint(equalToConstant: 72),
             footer.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
-        read()
         render()
+        refresh()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            guard let self = self else { return }
-            if self.read() { self.render() }
-            self.updateMinutes()
+            self?.refresh()
+            self?.updateMinutes()
         }
     }
 
-    /// Whether the status changed.
-    @discardableResult private func read() -> Bool {
-        guard let data = FileManager.default.contents(atPath: readPath),
-              let value = try? JSONDecoder().decode(Status.self, from: data), value != status else { return false }
-        status = value
-        return true
+    /// Reads the status and shows its screen when it changed.
+    private func refresh() {
+        guard gate == .open else { return }
+        reading.async { [weak self, read] in
+            guard let value = read().flatMap({ try? JSONDecoder().decode(Status.self, from: $0) }) else { return }
+            DispatchQueue.main.async {
+                guard let self = self, value != self.status else { return }
+                self.status = value
+                self.render()
+            }
+        }
     }
 
     private func updateMinutes() {
@@ -256,12 +342,16 @@ final class StatusController: UIViewController {
 
     private func render() {
         let screen: String
-        switch (status?.phase, status?.host) {
-        case ("splitting"?, _): screen = "splitting"
-        case ("done"?, _): screen = "done"
+        switch (gate, status?.phase, status?.host) {
+        case (.ask, _, _): screen = "access"
+        case (.working, _, _): screen = "access-working"
+        case (.failed, _, _): screen = "access-failed"
+        case (.checking, _, _): screen = "waiting"
+        case (.open, "splitting"?, _): screen = "splitting"
+        case (.open, "done"?, _): screen = "done"
         // A stopped split is not a dead end here: the computer shows why and
         // lets the user choose again, so this shows 2.7/2.7b.
-        case ("idle"?, true?), ("failed"?, true?): screen = "before"
+        case (.open, "idle"?, true?), (.open, "failed"?, true?): screen = "before"
         default: screen = "waiting"
         }
         guard screen != shown else { return }
@@ -269,6 +359,9 @@ final class StatusController: UIViewController {
         content.subviews.forEach { $0.removeFromSuperview() }
         let view: UIView
         switch screen {
+        case "access": view = storageAccess(working: false) { [weak self] in self?.proceed() }
+        case "access-working": view = storageAccess(working: true) {}
+        case "access-failed": view = accessFailed { [weak self] in self?.retry() }
         case "splitting": updateMinutes(); view = splitting(minutes: minutes)
         case "done": view = done()
         case "before": view = before(system: status?.system ?? "the system")
@@ -285,33 +378,10 @@ final class StatusController: UIViewController {
     }
 }
 
-private func makeWindow(_ window: UIWindow) -> UIWindow {
+/// The companion's window around `controller`.
+func companionWindow(_ window: UIWindow, _ controller: StatusController) -> UIWindow {
     if #available(iOS 13, *) { window.overrideUserInterfaceStyle = .dark }
     window.backgroundColor = .background
-    window.rootViewController = StatusController()
-    window.makeKeyAndVisible()
+    window.rootViewController = controller
     return window
-}
-
-/// iOS 13 and later: the window comes from the scene (current iOS requires it).
-@available(iOS 13, *)
-@objc(SceneDelegate)
-final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
-    var window: UIWindow?
-    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
-        guard let scene = scene as? UIWindowScene else { return }
-        window = makeWindow(UIWindow(windowScene: scene))
-    }
-}
-
-@UIApplicationMain
-final class AppDelegate: UIResponder, UIApplicationDelegate {
-    var window: UIWindow?
-
-    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        application.isIdleTimerDisabled = true
-        // iOS 12 has no scenes: the window is the app's own.
-        if #available(iOS 13, *) {} else { window = makeWindow(UIWindow(frame: UIScreen.main.bounds)) }
-        return true
-    }
 }

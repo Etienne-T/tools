@@ -764,11 +764,11 @@ fn helper_steps() -> Div {
     const STEPS: &[Step] = &[
         Step { parts: &[Part::Text("Turn on Developer Mode in Settings > Privacy & Security, if it isn't on yet. Your iPad restarts. Confirm Turn On.")], duration: None },
         Step { parts: &[Part::Text("Trust your Apple ID in Settings > General > VPN & Device Management")], duration: None },
-        Step { parts: &[Part::Text("Open Resize APFS and tap Continue")], duration: None },
+        Step { parts: &[Part::Text("Open Orchard Installer and tap Continue")], duration: None },
     ];
-    let note = div().w_full().text_size(px(13.)).line_height(px(19.)).text_color(c(AMBER)).child("The screen restarts once after step 3. If Resize APFS doesn't open again by itself, reopen it within 20 seconds.");
+    let note = div().w_full().text_size(px(13.)).line_height(px(19.)).text_color(c(AMBER)).child("The screen restarts once after step 3. If Orchard Installer doesn't open again by itself, reopen it within 20 seconds.");
     column()
-        .child(header("Set up the helper app", orchard_flow::for_device("Resize APFS is now on your iPad. Do these steps there. This window moves on as soon as it's ready."), TITLE))
+        .child(header("Set up the helper app", orchard_flow::for_device("Orchard Installer is now on your iPad. Do these steps there. This window moves on as soon as it's ready."), TITLE))
         .child(div().w_full().flex().flex_col().gap(px(16.)).child(note).child(steps_natural(STEPS)))
 }
 
