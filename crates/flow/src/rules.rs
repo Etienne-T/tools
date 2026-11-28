@@ -266,7 +266,8 @@ pub fn options(kind: OptionsFor, options: &Options, device: &Device, pwned: bool
         starts,
         palera1n_enabled: palera1n,
         port_reset_shown: linux,
-        port_reset_enabled: palera1n,
+        // The two Linux rows belong to every way through DFU mode.
+        port_reset_enabled: through_dfu,
         busy_cpu_shown: linux,
         busy_cpu_enabled: through_dfu,
     }
