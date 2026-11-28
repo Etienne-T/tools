@@ -7,7 +7,7 @@ program it changes. When releasing, rename `[Unreleased]` to the version and
 date; the release workflow puts that section into the GitHub release notes
 and fails if it is missing or empty.
 
-## [Unreleased]
+## [0.2.0] - 2026-11-29
 
 ### Command line
 
