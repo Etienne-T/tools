@@ -1086,7 +1086,8 @@ pub fn run(app: Kind) {
                 }
                 Installer {
                     app: if launcher { orchard_flow::App::Launcher } else { orchard_flow::App::Installer },
-                    flow: Flow::new(),
+                    // Welcome from the first frame, before the driver's answer.
+                    flow: Flow { welcome: !launcher, ..Flow::new() },
                     events: handle.events.clone(),
                     started: Instant::now(),
                     title: title.clone(),
