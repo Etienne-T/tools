@@ -19,8 +19,44 @@ fn var(name: &str) -> Option<String> {
     std::env::var(name).ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
 }
 
+/// What the window's Options chose for the next start; it counts over the
+/// environment's switches.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Chosen {
+    /// palera1n 2.4 in place of the 3.0 beta.
+    pub palera1n_two: bool,
+    /// Zero: no port reset.
+    pub port_reset: Option<Duration>,
+    pub busy_cpu: bool,
+}
+
+static CHOSEN: std::sync::Mutex<Option<Chosen>> = std::sync::Mutex::new(None);
+
+pub fn choose(chosen: Chosen) {
+    *CHOSEN.lock().expect("chosen lock") = Some(chosen);
+}
+
+fn chosen() -> Option<Chosen> {
+    CHOSEN.lock().expect("chosen lock").clone()
+}
+
+static BOOT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// The boot route the next start takes, by its name in routes.toml: the
+/// Options' choice, or the only one that works from where the device is.
+pub fn choose_boot(route: Option<&str>) {
+    *BOOT.lock().expect("boot lock") = route.map(str::to_owned);
+}
+
+pub fn chosen_boot() -> Option<String> {
+    BOOT.lock().expect("boot lock").clone()
+}
+
 /// None: the built-in wait. Some(zero): no port reset.
 pub fn port_reset() -> Option<Duration> {
+    if let Some(chosen) = chosen() {
+        return chosen.port_reset;
+    }
     var("ORCHARD_PORT_RESET_SECONDS")?.parse::<f64>().ok().filter(|s| *s >= 0.0).map(Duration::from_secs_f64)
 }
 
@@ -29,7 +65,8 @@ pub fn port_reset() -> Option<Duration> {
 pub fn palera1n_pin() -> Option<(&'static orchard_flow::assets::Pin, &'static str)> {
     use orchard_flow::assets::{palera1n_2_pin, palera1n_pin, PALERA1N_2_RELEASE, PALERA1N_RELEASE};
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
-    if var("ORCHARD_PALERA1N_BETA").as_deref() == Some("0") {
+    let two = chosen().map_or_else(|| var("ORCHARD_PALERA1N_BETA").as_deref() == Some("0"), |c| c.palera1n_two);
+    if two {
         palera1n_2_pin(os, arch).map(|p| (p, PALERA1N_2_RELEASE))
     } else {
         palera1n_pin(os, arch).map(|p| (p, PALERA1N_RELEASE))
@@ -55,7 +92,7 @@ pub fn set_busy_cpu() {
 }
 
 pub fn busy_cpu() -> bool {
-    BUSY_CPU.load(std::sync::atomic::Ordering::Relaxed) || var("ORCHARD_BUSY_CPU").is_some_and(|v| v != "0")
+    chosen().is_some_and(|c| c.busy_cpu) || BUSY_CPU.load(std::sync::atomic::Ordering::Relaxed) || var("ORCHARD_BUSY_CPU").is_some_and(|v| v != "0")
 }
 
 pub fn keep_awake() -> bool {

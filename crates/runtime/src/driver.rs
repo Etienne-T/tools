@@ -157,6 +157,7 @@ pub fn start(options: Options, observer: impl Observer) -> Result<Handle> {
         launcher_jobs: crate::launcher::spawn(executor.clone(), tx.clone()),
         companion_jobs: companion::spawn(tx.clone(), options.cache.join("logs")),
         udids: Default::default(),
+        app_options: orchard_flow::Options::default(),
         executor,
         events: tx,
         observer,
@@ -208,10 +209,38 @@ struct Driver<O: Observer> {
     companion_jobs: Sender<CompanionJob>,
     /// The UDID each device had while it ran iOS, for what is asked of it there.
     udids: std::collections::BTreeMap<orchard_flow::DeviceId, String>,
+    /// The Options as they start; the environment's switches count until
+    /// the user changes one.
+    app_options: orchard_flow::Options,
     observer: O,
 }
 
 impl<O: Observer> Driver<O> {
+    /// Hands a start what the Options chose. `system`: it starts the
+    /// install system or an installed one (the helper has its own tool).
+    fn choose(&self, next: &Flow, system: bool) {
+        // The route: the Options' choice, or the only way from where the
+        // device is (pwned DFU mode).
+        let pwned = next.ctx().at == Some(UsbMode::PwnedDfu);
+        let o = &next.options;
+        let route = match next.start_method().filter(|_| system && (o.start.is_some() || pwned)) {
+            Some(orchard_flow::Start::Palera1n) => Some("palera1n"),
+            Some(orchard_flow::Start::Checkra1n) => Some("checkra1n"),
+            Some(orchard_flow::Start::Ibss) => Some("ibss"),
+            None => None,
+        };
+        crate::flags::choose_boot(route);
+        // How the tools are run, once the user changed that; until then
+        // the environment's switches count.
+        if self.app_options != *o {
+            crate::flags::choose(crate::flags::Chosen {
+                palera1n_two: o.palera1n == orchard_flow::Palera1n::Two,
+                port_reset: Some(Duration::from_secs(u64::from(o.port_reset.unwrap_or(0)))),
+                busy_cpu: o.busy_cpu,
+            });
+        }
+    }
+
     fn feed(&mut self, flow: Flow, event: Event) -> Flow {
         // Failures carry their reason only in the event: keep it.
         if matches!(event, Event::ChainFailed(_) | Event::AssetFailed(..) | Event::SplitRefused(_) | Event::InstallFinished { ok: false } | Event::SplitFinished { ok: false }) {
@@ -263,6 +292,7 @@ impl<O: Observer> Driver<O> {
                 Effect::StartInstall(account) => drop(self.jobs.send(Job::Start(account))),
                 Effect::RestartStream => drop(self.jobs.send(Job::Restart)),
                 Effect::ListEntries(_) => {
+                    self.choose(&next, true);
                     if let Some(device) = next.state.device() {
                         drop(self.launcher_jobs.send(crate::launcher::Job::List(device.clone())));
                     }
@@ -273,6 +303,7 @@ impl<O: Observer> Driver<O> {
                 Effect::PrepareRecovery(id) => crate::recovery_mode::spawn(id, false, self.events.clone()),
                 Effect::RestartFromRecovery(id) => crate::recovery_mode::spawn(id, true, self.events.clone()),
                 Effect::BootInstallEnv(_) | Effect::BootIpadosWithOverlay(_) => {
+                    self.choose(&next, matches!(effect, Effect::BootInstallEnv(_)));
                     self.executor.run(&effect, next.state.device())
                 }
                 // Work the flow asks for that nothing does yet: the flow

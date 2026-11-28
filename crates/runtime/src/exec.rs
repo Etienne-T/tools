@@ -305,11 +305,13 @@ impl Executor {
     pub fn boot_route(&self, board: &str) -> Result<orchard_boards::routes::Route> {
         use orchard_boards::routes::{self, Kind};
         let catalog = orchard_boards::catalog::Catalog::open(&self.data()?)?;
-        if !routes::present(&catalog) && self.boot.is_none() {
+        if !routes::present(&catalog) && self.boot.is_none() && crate::flags::chosen_boot().is_none() {
             return Ok(routes::Route { name: "palera1n".into(), kind: Kind::Boot, ends: Some("m1n1".into()), named: false, fits: Vec::new(), source: String::new() });
         }
         let chip = catalog.chip(catalog.board(board)?.chip)?;
-        routes::read(&catalog)?.pick(Kind::Boot, &chip, None, self.boot.as_deref()).cloned()
+        // The window's Options, else what the run was started with.
+        let asked = crate::flags::chosen_boot().or_else(|| self.boot.clone());
+        routes::read(&catalog)?.pick(Kind::Boot, &chip, None, asked.as_deref()).cloned()
     }
 
     /// Fails when a boot route was asked for that the data does not have.
