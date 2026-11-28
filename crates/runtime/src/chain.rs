@@ -543,6 +543,13 @@ fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+/// How long a start goes without the device, counted over the tool's
+/// attempts, before "Reconnect the cable" comes up.
+const STALLED: Duration = Duration::from_secs(30);
+/// A stall this old belongs to an earlier start.
+const STALL_FORGOTTEN: Duration = Duration::from_secs(180);
+static STALLED_SINCE: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+
 /// Follows palera1n's log while it runs and tells the flow: the stall after
 /// checkm8 (the device must be replugged at the device), its end, and the
 /// start of iPadOS's boot.
@@ -582,7 +589,18 @@ impl Progress {
                 }
                 let back = returned(&log);
                 let gave_up = resetting.as_ref().is_none_or(|done| done.load(Ordering::Relaxed));
-                if !stalled && !back && gave_up && wait.is_some_and(|(at, settle)| at.elapsed() >= settle) {
+                // How long the start has been without the device, over the
+                // tool's attempts: the notice comes only after STALLED.
+                let long = {
+                    let mut since = STALLED_SINCE.lock().expect("stall clock");
+                    if back || since.is_some_and(|at| at.elapsed() > STALL_FORGOTTEN) {
+                        *since = None;
+                    } else if since.is_none() && wait.is_some() {
+                        *since = Some(Instant::now());
+                    }
+                    since.is_some_and(|at| at.elapsed() >= STALLED)
+                };
+                if !stalled && !back && gave_up && long && wait.is_some_and(|(at, settle)| at.elapsed() >= settle) {
                     stalled = true;
                     let _ = events.send(Event::BootStalled);
                 }
