@@ -412,11 +412,45 @@ fn waiting_line(text: impl Into<SharedString>, seconds: f32) -> Div {
     div().flex().flex_row().items_center().gap(px(10.)).child(crate::device::ring(16., seconds)).child(div().text_size(px(14.)).text_color(c(MUTED)).child(text.into()))
 }
 
-/// 1.1: before anything is asked of the user.
+/// 1.1: before anything is asked of the user: the system's name, large,
+/// in the wordmark's colours.
 fn welcome(cx: &mut Context<Installer>) -> Div {
-    column()
-        .child(title(orchard_flow::system_name()))
-        .child(div().flex().flex_row().child(primary("get-started", "Get started", 18., 9., Event::Continue, cx)))
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(44.))
+        .child(div().text_size(px(72.)).font_weight(FontWeight::BOLD).child(crate::install_screens::gradient_text(orchard_flow::system_name())))
+        .child(primary("get-started", "Get started", 22., 11., Event::Continue, cx))
+}
+
+/// The cable in its rings, where no one device is drawn (1.2, 1.3).
+fn cable_art(rgb: u32) -> Div {
+    let ring = |size: f32, alpha: u32| {
+        div().absolute().left(px((300. - size) / 2.)).top(px((300. - size) / 2.)).w(px(size)).h(px(size)).rounded_full().border_1().border_color(ca((rgb << 8) | alpha))
+    };
+    div()
+        .relative()
+        .w(px(300.))
+        .h(px(300.))
+        .flex_none()
+        .child(ring(300., 0x14))
+        .child(ring(220., 0x26))
+        .child(ring(150., 0x40))
+        .child(ring(100., 0x80).bg(ca((rgb << 8) | 0x12)).flex().items_center().justify_center().child(icon("plug", 36., c(rgb))))
+}
+
+/// The art beside a screen's text, as the device is on the other screens.
+fn beside_art(rgb: u32, text: Div) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(48.))
+        .child(div().w(px(328.)).flex_none().flex().flex_row().justify_center().child(cable_art(rgb)))
+        .child(div().flex_1().min_w(px(0.)).child(text))
 }
 
 /// 1.2 (1.6 with a device that doesn't answer): nothing is connected yet.
@@ -433,7 +467,7 @@ fn connect(unresponsive: bool, seconds: f32) -> Div {
             div().w_full().text_size(px(13.)).line_height(px(19.)).text_color(c(AMBER)).child("An iPad is connected but isn't responding. Unplug the cable at your iPad and plug it back in."),
         );
     }
-    column().child(head).child(waiting_line("Looking for a device…", seconds))
+    beside_art(BLUE, column().child(head).child(waiting_line("Looking for a device…", seconds)))
 }
 
 /// "Which iPadOS is on it?": asked where the device can't say.
@@ -634,7 +668,7 @@ fn several(devices: &[(String, String)], app: orchard_flow::App, in_use: Option<
         }
         list = list.child(row);
     }
-    column().child(title(heading)).child(
+    let text = column().child(title(heading)).child(
         div()
             .w(px(342.))
             .flex()
@@ -642,7 +676,8 @@ fn several(devices: &[(String, String)], app: orchard_flow::App, in_use: Option<
             .gap(px(14.))
             .child(list)
             .child(div().text_size(px(14.)).text_color(c(SUBTITLE)).child(hint)),
-    )
+    );
+    beside_art(AMBER, text)
 }
 
 /// What covers the whole window, above the screen: 1.4's dialog.
@@ -869,7 +904,7 @@ fn options_dialog(installer: &Installer, focus: &gpui::FocusHandle, cx: &mut Con
             .text_size(px(13.))
             .text_color(c(TEXT))
             .child(text)
-            .child(icon("chevron-down", 13., c(MUTED)));
+            .child(icon_turned("chevron-right", 13., c(MUTED), 0.25));
         if enabled {
             pressable(el.cursor_pointer(), link_ring, cx, move |this, _, _| this.send(Event::SetOptions(next.clone()))).into_any_element()
         } else {
@@ -1105,7 +1140,7 @@ pub(crate) fn dialog_button(id: &'static str, label: &'static str, primary: bool
 }
 
 /// How to force-restart this device, as a sentence ending in "appears".
-fn restart_steps(device: &orchard_flow::Device) -> &'static str {
+pub(crate) fn restart_steps(device: &orchard_flow::Device) -> &'static str {
     use orchard_flow::Sequence;
     match device.sequence {
         Sequence::HomePower => "hold the Home and power buttons until the Apple logo appears",

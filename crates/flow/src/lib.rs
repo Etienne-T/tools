@@ -491,8 +491,6 @@ pub enum Effect {
     RestartFromRecovery(DeviceId),
     /// Send a device running iOS into recovery mode.
     EnterRecovery(DeviceId),
-    /// Restart a device running the install system, so that iOS starts.
-    Restart(DeviceId),
     /// Sign the helper app and install it on the device running iOS.
     InstallHelper(DeviceId),
     SignIn { apple_id: String, password: String },
@@ -1493,16 +1491,11 @@ fn update_plain(app: App, ctx: &Ctx, state: State, event: Event) -> (State, Vec<
         // Back to the split, by the helper it takes. The device has to leave
         // the install system first.
         (S::NotPrepared { device }, E::Continue) => {
-            let restart = Effect::Restart(device.id.clone());
             if rules::helper(&ctx.options, &device) == Some(Helper::Dopamine) {
                 let mode = ctx.at.unwrap_or(UsbMode::Install);
-                return (S::Found { device, mode, confirm_skip: false, restart: true }, vec![restart]);
+                return (S::Found { device, mode, confirm_skip: false, restart: true }, none());
             }
-            let (state, mut effects) = to_dfu(device, Again::Split, ctx.at);
-            if effects.is_empty() {
-                effects.push(restart);
-            }
-            (state, effects)
+            to_dfu(device, Again::Split, ctx.at)
         }
         // Already in DFU when the next step would ask for it: take the step.
         (S::NotPrepared { device: d }, E::Attached { device, mode: UsbMode::Dfu }) if d.id == device.id => reached_dfu(app, carried(&d, device), Again::Split),
@@ -1550,13 +1543,7 @@ fn update_plain(app: App, ctx: &Ctx, state: State, event: Event) -> (State, Vec<
         // The install system couldn't be opened or prepared: no endless wait
         // on the account form.
         (S::CreateAccount { device, .. }, E::InstallFinished { ok: false }) => (S::InstallFailed { device }, none()),
-        (S::InstallFailed { device }, E::Retry) => {
-            let (state, mut effects) = to_dfu(device.clone(), Again::Retry, ctx.at);
-            if effects.is_empty() && matches!(ctx.at, Some(UsbMode::Install | UsbMode::Installed)) {
-                effects.push(Effect::Restart(device.id));
-            }
-            (state, effects)
-        }
+        (S::InstallFailed { device }, E::Retry) => to_dfu(device, Again::Retry, ctx.at),
 
         // ---- Launcher ----
         // Detaches while launching change nothing: the chain drops the device
@@ -1669,9 +1656,11 @@ fn dfu_round(device: Device, why: Again, at: Option<UsbMode>) -> State {
 }
 
 /// Begins a round into DFU mode: the installer sends a device running iOS
-/// into recovery mode (the guided run follows there) and restarts one
-/// running the install system. A device the installer can't take from DFU
-/// mode into a loader is the user's to bring into pwned DFU mode.
+/// into recovery mode, and the guided run follows there. One that runs
+/// something the installer can't leave (the install system, a loader) is
+/// the user's to restart first; the round's screen says so. A device the
+/// installer can't take from DFU mode into a loader is the user's to bring
+/// into pwned DFU mode.
 fn to_dfu(device: Device, why: Again, at: Option<UsbMode>) -> (State, Vec<Effect>) {
     if why.installs() && device.routes.needs_pwned() {
         return (State::WaitPwned { device, why, failed: 0, left: at != Some(UsbMode::Normal) }, Vec::new());
@@ -1679,7 +1668,6 @@ fn to_dfu(device: Device, why: Again, at: Option<UsbMode>) -> (State, Vec<Effect
     let id = device.id.clone();
     let effects = match at {
         Some(UsbMode::Normal) => vec![Effect::EnterRecovery(id)],
-        Some(UsbMode::Install | UsbMode::Installed) => vec![Effect::Restart(id)],
         _ => Vec::new(),
     };
     (dfu_round(device, why, at), effects)

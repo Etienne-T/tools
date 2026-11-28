@@ -101,11 +101,6 @@ pub fn run(app: App, mut observer: impl Observer, input: Receiver<Event>, _event
                     due.push((at(0.6), Event::Detached { id: ipad().id }));
                     due.push((at(4.), attached(UsbMode::Recovery)));
                 }
-                // The install system restarts the device: iPadOS comes up.
-                Effect::Restart(_) => {
-                    due.push((at(0.6), Event::Detached { id: ipad().id }));
-                    due.push((at(6.), attached(UsbMode::Normal)));
-                }
                 Effect::InstallHelper(_) => {
                     static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
                     if std::env::var_os("ORCHARD_DEMO_SIGNIN").is_some() && !ASKED.swap(true, std::sync::atomic::Ordering::Relaxed) {
@@ -190,6 +185,13 @@ pub fn run(app: App, mut observer: impl Observer, input: Receiver<Event>, _event
                 Effect::Fetch(asset) => due.push((at(0.5), Event::AssetReady(asset))),
                 _ => {}
             }
+        }
+        // A round that begins in the install system: the user restarts the
+        // device, and iPadOS comes up.
+        let waits = matches!(next.state, orchard_flow::State::DfuAgain { seen: Some(mode), recovery: None, .. } if orchard_flow::rules::user_restarts(mode));
+        if waits && !due.iter().any(|(_, e)| matches!(e, Event::Attached { .. })) {
+            due.push((at(4.), Event::Detached { id: ipad().id }));
+            due.push((at(8.), attached(UsbMode::Normal)));
         }
         observer.changed(&next);
         next

@@ -623,10 +623,23 @@ fn dfu_again(installer: &mut Installer, device: &orchard_flow::Device, why: orch
             div().w_full().text_size(px(13.)).line_height(px(19.)).text_color(c(AMBER)).child(orchard_flow::for_device("Unlock your iPad and tap Trust, so the installer can restart it."))
         })
     });
+    // Where the installer can't restart the device, the user does.
+    let stuck = run.is_none() && seen.is_some_and(orchard_flow::rules::user_restarts);
+    let reason = if stuck {
+        let steps = crate::screens::restart_steps(device);
+        Some(div().w_full().text_size(px(13.)).line_height(px(19.)).text_color(c(AMBER)).child(orchard_flow::for_device(&format!(
+            "Restart your iPad normally first: {steps}. The installer goes on by itself."
+        ))))
+    } else {
+        reason
+    };
     let at = match (&run, seen) {
         (Some(_), _) | (_, Some(UsbMode::Recovery)) => "recovery mode",
         (_, Some(UsbMode::Dfu)) => "DFU mode",
         (_, Some(UsbMode::PwnedDfu)) => "pwned DFU mode",
+        (_, Some(UsbMode::Pongo)) => "PongoOS",
+        (_, Some(UsbMode::M1n1)) => "m1n1",
+        (_, Some(UsbMode::Install | UsbMode::Installed)) => "Linux",
         _ => "restarting",
     };
     // On its way into recovery mode the steps can be read, not started.
@@ -984,7 +997,7 @@ fn starting(took: Option<std::time::Duration>, ssh_user: Option<&str>, cx: &mut 
 }
 
 /// Monospace text in the progress bar's blue-to-violet gradient.
-fn gradient_text(text: &str) -> gpui::StyledText {
+pub(crate) fn gradient_text(text: &str) -> gpui::StyledText {
     let (from, to) = ((0x7a, 0xa2, 0xf7), (0xbb, 0x9a, 0xf7));
     let n = text.chars().count().max(2) - 1;
     let mut runs = Vec::new();

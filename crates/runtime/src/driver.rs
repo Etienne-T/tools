@@ -263,7 +263,6 @@ impl<O: Observer> Driver<O> {
                     | Effect::PrepareRecovery(_)
                     | Effect::RestartFromRecovery(_)
                     | Effect::EnterRecovery(_)
-                    | Effect::Restart(_)
                     | Effect::InstallHelper(_)
                     | Effect::RemoveHelper(_)
             );
@@ -310,7 +309,7 @@ impl<O: Observer> Driver<O> {
                 // goes on when the device gets there another way (a restart
                 // into recovery mode by hand), and the helper app says so.
                 Effect::EnterRecovery(id) => enter_recovery(self.udids.get(&id).cloned(), self.events.clone()),
-                Effect::Restart(_) | Effect::RemoveHelper(_) => {
+                Effect::RemoveHelper(_) => {
                     self.observer.problem(&format!("not built yet: {effect:?}"));
                 }
                 Effect::InstallHelper(_) | Effect::SignIn { .. } | Effect::SubmitCode(_) => {

@@ -486,6 +486,23 @@ fn checkra1ns_helper_app_is_taken_off_after_the_split() {
     assert!(!e.iter().any(|e| matches!(e, Effect::RemoveHelper(_))), "{e:?}");
 }
 
+#[test]
+fn a_round_that_begins_in_the_install_system_waits_for_the_users_restart() {
+    let app = App::Installer;
+    let ctx = Ctx { at: Some(UsbMode::Install), ..Ctx::default() };
+    let (s, e) = update_with(app, &ctx, State::InstallFailed { device: ipad6() }, Event::Retry);
+    assert!(e.is_empty(), "the installer can't restart it from there");
+    assert!(matches!(s, State::DfuAgain { why: Again::Retry, seen: Some(UsbMode::Install), .. }));
+    assert!(rules::user_restarts(UsbMode::Install) && !rules::user_restarts(UsbMode::Normal));
+    // iPadOS comes up: into recovery mode, and the run from there.
+    let (s, e) = update(app, s, seen(on(ipad6(), "16.5"), UsbMode::Normal));
+    assert_eq!(e, vec![Effect::EnterRecovery(ipad6().id)]);
+    assert_eq!(phase(&update(app, s, recovery(ipad6())).0), Some(recovery::Phase::ready()));
+    // The same for storage that isn't prepared.
+    let (s, e) = update_with(app, &ctx, State::NotPrepared { device: ipad6() }, Event::Continue);
+    assert!(e.is_empty() && matches!(s, State::DfuAgain { why: Again::Split, .. }));
+}
+
 // ---- The round into pwned DFU mode ----
 
 #[test]

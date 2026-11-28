@@ -6,6 +6,12 @@
 //! `routes.toml`): nothing here names a chip or a version.
 use crate::{Access, App, Device, Helper, OsVersion, Routes, Start, Support, UsbMode, Version};
 
+/// Whether the installer can't take a device out of this mode by itself:
+/// the user restarts it.
+pub fn user_restarts(mode: UsbMode) -> bool {
+    matches!(mode, UsbMode::Install | UsbMode::Installed | UsbMode::Pongo | UsbMode::M1n1)
+}
+
 /// iOS and iPadOS 15.0: what the version question asks about.
 const FIFTEEN: Version = Version(15, 0, 0);
 
