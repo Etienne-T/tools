@@ -1020,8 +1020,9 @@ fn step_inner(app: App, mut flow: Flow, event: Event) -> (Flow, Vec<Effect>) {
     if !matches!(flow.state, State::DfuAgain { recovery: None, seen: Some(UsbMode::Normal), .. }) {
         flow.enter_problem = None;
     }
-    if !booting_screen {
-        // palera1n's attempts and log belong to the start under way.
+    // The tool's attempts and log belong to the start under way, and stay
+    // to be read on the account form once the install system is up.
+    if !booting_screen && !matches!(flow.state, State::CreateAccount { .. } | State::ConfirmErase { .. }) {
         flow.start_attempt = 0;
         flow.start_log.clear();
     }

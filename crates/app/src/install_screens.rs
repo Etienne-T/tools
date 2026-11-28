@@ -847,7 +847,7 @@ fn create_account(installer: &Installer, account: &Account, ready: bool, cx: &mu
                             orchard_flow::for_device("Your iPad is getting ready in the meantime.")
                         }))
                         // 3.2d: the start's Details, in a dialog (3.2e).
-                        .when(!ready && !installer.flow.resuming, |d| {
+                        .when(!installer.flow.resuming, |d| {
                             d.child(div().id("details-info").cursor_pointer().child(icon("info", 15., c(MUTED))).on_click(cx.listener(|this, _, _, cx| {
                                 this.details_info = true;
                                 cx.notify();
