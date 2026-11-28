@@ -587,9 +587,10 @@ fn name_app(app: &Path, identifier: &str) -> Result<PathBuf> {
     Ok(executable)
 }
 
-/// The identifier the app goes to xtool with, which puts its own prefix
-/// for the Apple ID's team in front.
-const XTOOL_IDENTIFIER: &str = "org.orchardlinux.resize-apfs";
+/// Resize APFS's identifier: what xtool is given (it puts its own prefix
+/// for the Apple ID's team in front), and what a team's name follows with
+/// Xcode ([`identifier`]).
+pub const RESIZE_APFS: &str = "org.orchardlinux.resize-apfs";
 
 /// xtool's command line: the macOS app starts its window without XTL_CLI;
 /// the AppImage runs without FUSE when it unpacks itself.
@@ -602,12 +603,12 @@ fn xtool_command(xtool: &Path) -> Command {
 /// Signs and installs with xtool, in this terminal: it may ask for the
 /// Apple ID, its password and the two-factor code (which go to Apple only),
 /// to trust the device, or to replace a certificate.
-fn with_xtool(executor: &Executor, prepared: &Prepared, work: &Path, udid: &str, say: &dyn Fn(&str)) -> Result<()> {
+fn with_xtool(executor: &Executor, prepared: &Prepared, work: &Path, udid: &str, base: &str, say: &dyn Fn(&str)) -> Result<()> {
     let xtool = xtool(executor)?;
     // Our own name, not Dopamine's: the copy never stands in for a Dopamine
     // the person installed themselves.
-    name_app(&prepared.app, XTOOL_IDENTIFIER)?;
-    let ipa = work.join("ResizeAPFS.ipa");
+    name_app(&prepared.app, base)?;
+    let ipa = work.join("app.ipa");
     std::fs::write(&ipa, prepared.ipa()?)?;
     let status = run(xtool_command(&xtool).args(["auth", "status"]), work, Duration::from_secs(120))?;
     if !(status.code == Some(0) && status.stdout.starts_with(b"Logged in")) {
@@ -620,7 +621,7 @@ fn with_xtool(executor: &Executor, prepared: &Prepared, work: &Path, udid: &str,
     let installed = xtool_command(&xtool).args(["install", "--usb", "--udid", udid]).arg(&ipa).status()?;
     match installed.success() {
         true => Ok(()),
-        false => Err(fail(format!("signing or installing Resize APFS failed (xtool: {installed})"))),
+        false => Err(fail(format!("signing or installing the app failed (xtool: {installed})"))),
     }
 }
 
@@ -632,9 +633,10 @@ pub enum Signer {
     Xtool,
 }
 
-/// Puts Resize APFS into the pinned Dopamine, signs it and installs it on
-/// the device `udid`. `say` is told each step.
-pub fn install(executor: &Executor, access: &Access, signer: &Signer, udid: &str, say: &dyn Fn(&str)) -> Result<()> {
+/// Puts an app (`access`: Resize APFS, or the installer's companion) into
+/// the pinned Dopamine, signs it and installs it on the device `udid`.
+/// `base` is the app's identifier, as [`RESIZE_APFS`]. `say` is told each step.
+pub fn install(executor: &Executor, access: &Access, signer: &Signer, udid: &str, base: &str, say: &dyn Fn(&str)) -> Result<()> {
     say("Fetching Dopamine");
     let receipt = Receipt { url: DOPAMINE.into(), bytes: DOPAMINE_BYTES, sha256: DOPAMINE_SHA256.into(), expanded_bytes: None };
     let ipa = std::fs::read(executor.download(&receipt)?)?;
@@ -642,29 +644,133 @@ pub fn install(executor: &Executor, access: &Access, signer: &Signer, udid: &str
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work)?;
     let done = (|| {
-        say("Putting Resize APFS into it");
+        say("Putting the app into it");
         let prepared = prepare(ipa, access, &work.join("app"))?;
         let team = match signer {
-            Signer::Xtool => return with_xtool(executor, &prepared, &work, udid, say),
+            Signer::Xtool => return with_xtool(executor, &prepared, &work, udid, base, say),
             Signer::Xcode { team } => team,
         };
         let app = &prepared.app;
         say("Making a signing profile with Xcode");
         let (profile, entitlements, sha1) = provision(&work, team, udid)?;
         say("Signing");
-        sign(app, &work, &identifier(team), &profile, &entitlements, &sha1)?;
+        sign(app, &work, &std::format!("{base}.{}", team.to_lowercase()), &profile, &entitlements, &sha1)?;
         say("Installing on the device");
         let ran = run(Command::new("xcrun").args(["devicectl", "device", "install", "app", "--device", udid]).arg(app), &work, Duration::from_secs(600))?;
         match ran.code {
             Some(0) => Ok(()),
             _ => {
                 let text = std::format!("{}{}", ran.stderr, String::from_utf8_lossy(&ran.stdout));
-                Err(fail(std::format!("installing Resize APFS failed: {}", text.trim().chars().rev().take(800).collect::<String>().chars().rev().collect::<String>())))
+                Err(fail(std::format!("installing the app failed: {}", text.trim().chars().rev().take(800).collect::<String>().chars().rev().collect::<String>())))
             }
         }
     })();
     let _ = std::fs::remove_dir_all(&work);
     done
+}
+
+/// Whether xtool holds an Apple sign-in from an earlier run.
+pub fn signed_in(executor: &Executor) -> Result<bool> {
+    let xtool = xtool(executor)?;
+    let work = executor.cache().join("work");
+    std::fs::create_dir_all(&work)?;
+    let status = run(xtool_command(&xtool).args(["auth", "status"]), &work, Duration::from_secs(120))?;
+    Ok(status.code == Some(0) && status.stdout.starts_with(b"Logged in"))
+}
+
+/// What a sign-in came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Asked {
+    /// Apple sent a code to the user's devices and waits for it.
+    Code,
+    Done,
+    /// In xtool's words (Apple's, where it passes them on).
+    Refused(String),
+}
+
+/// A sign-in with xtool under way, without a terminal: the Apple ID goes
+/// in as an option, the password and the code on its input, where xtool
+/// asks for them when no terminal is there. Both go to Apple only.
+pub struct Login {
+    child: std::process::Child,
+    input: std::process::ChildStdin,
+    said: std::sync::Arc<std::sync::Mutex<String>>,
+    /// How much of what xtool said was looked at already.
+    seen: usize,
+}
+
+pub fn login(executor: &Executor, apple_id: &str, password: &str) -> Result<Login> {
+    use std::io::{Read, Write};
+    use std::process::Stdio;
+    let xtool = xtool(executor)?;
+    let mut child = xtool_command(&xtool)
+        .args(["auth", "login", "--mode", "password", "--username", apple_id])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut input = child.stdin.take().expect("piped");
+    input.write_all(std::format!("{password}\n").as_bytes())?;
+    let said = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    for mut stream in [Box::new(child.stdout.take().expect("piped")) as Box<dyn Read + Send>, Box::new(child.stderr.take().expect("piped"))] {
+        let said = said.clone();
+        std::thread::spawn(move || {
+            let mut buffer = [0u8; 256];
+            while let Ok(n @ 1..) = stream.read(&mut buffer) {
+                said.lock().expect("said").push_str(&String::from_utf8_lossy(&buffer[..n]));
+            }
+        });
+    }
+    Ok(Login { child, input, said, seen: 0 })
+}
+
+impl Login {
+    /// Waits for what xtool comes to next: its end, or a question (after
+    /// the password, the only one is the code).
+    pub fn next(&mut self, within: Duration) -> Asked {
+        let until = Instant::now() + within;
+        loop {
+            let said = self.said.lock().expect("said").clone();
+            if let Ok(Some(status)) = self.child.try_wait() {
+                // What it printed last may still be on its way.
+                std::thread::sleep(Duration::from_millis(200));
+                let said = self.said.lock().expect("said").clone();
+                let error = said.rsplit("Error:").next().filter(|_| said.contains("Error:")).map(|e| e.trim().to_owned());
+                return match (status.success(), error) {
+                    (_, Some(error)) => Asked::Refused(error),
+                    (true, None) => Asked::Done,
+                    (false, None) => Asked::Refused(said.trim().lines().last().unwrap_or("xtool stopped").to_owned()),
+                };
+            }
+            // After "Logging in...": a line that ends in a colon waits for an answer.
+            let new = &said[self.seen.min(said.len())..];
+            if let Some(at) = new.find("Logging in") {
+                let rest = new[at..].trim_end();
+                if rest.ends_with(':') && rest.lines().count() > 1 {
+                    self.seen = said.len();
+                    return Asked::Code;
+                }
+            }
+            if Instant::now() > until {
+                let _ = self.child.kill();
+                return Asked::Refused("Apple did not answer in time".into());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    pub fn code(&mut self, code: &str) -> Result<()> {
+        use std::io::Write;
+        self.input.write_all(std::format!("{}\n", code.trim()).as_bytes())?;
+        Ok(())
+    }
+}
+
+impl Drop for Login {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 #[cfg(test)]

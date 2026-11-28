@@ -158,12 +158,27 @@ pub fn start(options: Options, observer: impl Observer) -> Result<Handle> {
         companion_jobs: companion::spawn(tx.clone(), options.cache.join("logs")),
         udids: Default::default(),
         app_options: orchard_flow::Options::default(),
+        login: Default::default(),
         executor,
         events: tx,
         observer,
     };
     std::thread::spawn(move || driver.run(catalog, rx));
     Ok(handle)
+}
+
+/// What the sign-in screens say when Apple, or the way to it, said no.
+fn refusal(why: &str, code: bool) -> String {
+    let lower = why.to_lowercase();
+    if lower.contains("network") || lower.contains("connect") || lower.contains("timed out") || lower.contains("in time") || lower.contains("resolve") {
+        "Couldn't reach Apple. Check this computer's internet connection.".into()
+    } else if code {
+        "Apple didn't accept this code.".into()
+    } else if lower.contains("entered incorrectly") || lower.contains("password") || lower.contains("account") {
+        "Apple didn't accept this Apple ID or password.".into()
+    } else {
+        why.to_owned()
+    }
 }
 
 /// Sends a device running iOS into recovery mode, on a thread of its own.
@@ -212,6 +227,8 @@ struct Driver<O: Observer> {
     /// The Options as they start; the environment's switches count until
     /// the user changes one.
     app_options: orchard_flow::Options,
+    /// An Apple sign-in that waits for its code.
+    login: std::sync::Arc<std::sync::Mutex<Option<crate::access_dopamine::Login>>>,
     observer: O,
 }
 
@@ -312,9 +329,63 @@ impl<O: Observer> Driver<O> {
                 Effect::RemoveHelper(_) => {
                     self.observer.problem(&format!("not built yet: {effect:?}"));
                 }
-                Effect::InstallHelper(_) | Effect::SignIn { .. } | Effect::SubmitCode(_) => {
-                    self.observer.problem(&format!("not built yet: {effect:?}"));
-                    let _ = self.events.send(Event::HelperFailed("This build can't install the helper app with Dopamine yet.".into()));
+                // The helper app (Dopamine): signed and installed on a
+                // thread of its own; once it is there, the companion's
+                // connection is tried with its token.
+                Effect::InstallHelper(id) => {
+                    let (udid, device) = (self.udids.get(&id).cloned(), next.state.device().cloned());
+                    let (executor, events, jobs) = (self.executor.clone(), self.events.clone(), self.companion_jobs.clone());
+                    std::thread::spawn(move || {
+                        let (Some(udid), Some(device)) = (udid, device) else {
+                            let _ = events.send(Event::HelperFailed("the device is not known to usbmuxd".into()));
+                            return;
+                        };
+                        let _ = events.send(match crate::helper_app::install(&executor, &udid) {
+                            crate::helper_app::Outcome::Installed { token } => {
+                                let _ = jobs.send(CompanionJob::Attach { udid, device, token });
+                                Event::HelperInstalled
+                            }
+                            crate::helper_app::Outcome::NeedsSignIn => Event::HelperNeedsSignIn,
+                            crate::helper_app::Outcome::Failed(why) => Event::HelperFailed(why),
+                        });
+                    });
+                }
+                Effect::SignIn { apple_id, password } => {
+                    let (executor, events, slot) = (self.executor.clone(), self.events.clone(), self.login.clone());
+                    std::thread::spawn(move || {
+                        let event = match crate::access_dopamine::login(&executor, &apple_id, &password) {
+                            Ok(mut login) => match login.next(Duration::from_secs(120)) {
+                                crate::access_dopamine::Asked::Code => {
+                                    *slot.lock().expect("login") = Some(login);
+                                    Event::SignInNeedsCode
+                                }
+                                crate::access_dopamine::Asked::Done => Event::SignedIn,
+                                crate::access_dopamine::Asked::Refused(why) => Event::SignInRefused(refusal(&why, false)),
+                            },
+                            Err(e) => Event::SignInRefused(refusal(&e.to_string(), false)),
+                        };
+                        let _ = events.send(event);
+                    });
+                }
+                Effect::SubmitCode(code) => {
+                    let (events, slot) = (self.events.clone(), self.login.clone());
+                    std::thread::spawn(move || {
+                        let Some(mut login) = slot.lock().expect("login").take() else {
+                            let _ = events.send(Event::SignInRefused("The sign-in ended. Sign in again.".into()));
+                            return;
+                        };
+                        let event = match login.code(&code).map(|()| login.next(Duration::from_secs(120))) {
+                            Ok(crate::access_dopamine::Asked::Done) => Event::SignedIn,
+                            // Asked again: that code wasn't it.
+                            Ok(crate::access_dopamine::Asked::Code) => {
+                                *slot.lock().expect("login") = Some(login);
+                                Event::CodeRefused(refusal("", true))
+                            }
+                            Ok(crate::access_dopamine::Asked::Refused(why)) => Event::CodeRefused(refusal(&why, true)),
+                            Err(e) => Event::CodeRefused(refusal(&e.to_string(), true)),
+                        };
+                        let _ = events.send(event);
+                    });
                 }
                 effect if self.fetch => self.executor.run(&effect, next.state.device()),
                 _ => {}
@@ -526,7 +597,14 @@ impl<O: Observer> Driver<O> {
                             let installer = self.app == App::Installer;
                             if let (true, Event::Attached { device, mode: UsbMode::Normal }) = (installer, &event) {
                                 let udid = watcher.normal_device(&device.id).and_then(|u| u.identity.udid.clone());
-                                if let (Some(udid), Some(token)) = (udid, self.executor.companion_token()) {
+                                // The token of the helper that runs there: the
+                                // helper app's on the route without DFU, else
+                                // the overlay's.
+                                let token = |udid: &str| match flow.helper() {
+                                    Some(orchard_flow::Helper::Dopamine) => crate::helper_app::token(&self.executor, udid),
+                                    _ => self.executor.companion_token(),
+                                };
+                                if let Some((udid, token)) = udid.and_then(|udid| token(&udid).map(|token| (udid, token))) {
                                     let _ = self.companion_jobs.send(CompanionJob::Attach { udid, device: device.clone(), token });
                                 }
                             }

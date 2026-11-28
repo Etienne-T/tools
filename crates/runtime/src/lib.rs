@@ -28,6 +28,7 @@ pub mod overlay;
 pub mod records;
 pub mod recovery_mode;
 pub mod usb_access;
+pub mod helper_app;
 mod held;
 pub mod usbmux;
 pub mod replug;

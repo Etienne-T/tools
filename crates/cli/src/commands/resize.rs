@@ -198,7 +198,7 @@ fn dopamine(executor: &orchard_runtime::exec::Executor, app: &orchard_runtime::r
     };
     // Developer Mode comes after the install: iOS lists that setting only
     // once an app signed this way is on the device.
-    access_dopamine::install(executor, access, &signer, &udid, say)?;
+    access_dopamine::install(executor, access, &signer, &udid, access_dopamine::RESIZE_APFS, say)?;
     Ok(Installed { version: app.version.clone(), seconds: started.elapsed().as_secs_f64() }.into())
 }
 
