@@ -532,6 +532,9 @@ fn found(app: orchard_flow::App, device: &Device, mode: UsbMode, view: FoundView
         if view.can_make_room {
             actions = actions.child(secondary("make-room", "Make room first", 16., 9., Event::MakeRoom, cx));
         }
+        if let Some(kind) = view.options {
+            actions = actions.child(options_link(kind, cx));
+        }
         column = column.child(actions);
     } else {
         let _ = app;
@@ -658,6 +661,7 @@ pub fn overlay(installer: &Installer, cx: &mut Context<Installer>) -> Option<Any
         crate::DialogKind::SshInfo => crate::install_screens::ssh_dialog(installer, &focus, cx),
         crate::DialogKind::Details => crate::details::dialog(installer, &focus, cx),
         crate::DialogKind::Skip => skip_dialog(&focus, cx),
+        crate::DialogKind::Options => options_dialog(installer, &focus, cx),
         crate::DialogKind::Replug => crate::install_screens::replug_dialog(),
         crate::DialogKind::SplitErase => {
             let (layout, approved) = installer.split_erase_shown.clone()?;
@@ -719,6 +723,9 @@ fn with_default_on_enter(dialog: Div, cx: &mut Context<Installer>) -> Div {
         } else if this.trouble {
             this.trouble = false;
             cx.notify();
+        } else if this.options_open.is_some() {
+            this.options_open = None;
+            cx.notify();
         } else if matches!(this.flow.state, State::Found { confirm_skip: true, .. }) {
             this.send(Event::CancelSkip);
         } else if matches!(this.flow.state, State::ConfirmErase { .. }) || this.flow.confirming_split {
@@ -744,6 +751,8 @@ pub fn open_dialog(installer: &Installer) -> Option<crate::DialogKind> {
         Some(crate::DialogKind::Download)
     } else if installer.trouble {
         Some(crate::DialogKind::Trouble)
+    } else if installer.options_open.is_some() {
+        Some(crate::DialogKind::Options)
     } else if installer.ssh_info {
         Some(crate::DialogKind::SshInfo)
     } else if installer.details_info {
@@ -759,6 +768,155 @@ pub fn open_dialog(installer: &Installer) -> Option<crate::DialogKind> {
     } else {
         None
     }
+}
+
+/// The "Options" link beside a screen's buttons.
+pub fn options_link(kind: orchard_flow::rules::OptionsFor, cx: &mut Context<Installer>) -> gpui::Stateful<Div> {
+    pressable(link("options"), link_ring, cx, move |this, _, cx| {
+        this.options_open = Some(kind);
+        cx.notify();
+    })
+    .py(px(4.))
+    .child(div().text_size(px(14.)).text_color(c(MUTED)).child("Options"))
+}
+
+/// 2.4 and 10.3: how the helper, or the system, is started. A choice that
+/// can't work is greyed; a row that doesn't apply stays, disabled.
+fn options_dialog(installer: &Installer, focus: &gpui::FocusHandle, cx: &mut Context<Installer>) -> Div {
+    use orchard_flow::rules::{self, OptionsFor, PORT_RESETS};
+    use orchard_flow::{Helper, Options, Palera1n, Start};
+    let (Some(kind_of), Some(device)) = (installer.options_open, installer.flow.state.device().cloned()) else { return dialog(520.) };
+    let options = installer.flow.options.clone();
+    let pwned = installer.flow.ctx().at == Some(UsbMode::PwnedDfu);
+    let view = rules::options(kind_of, &options, &device, pwned, cfg!(target_os = "linux"));
+    let (name, _) = kind(&device);
+    let sys = orchard_flow::system_name();
+    let unavailable: SharedString = format!("Not available for {}", device.name).into();
+
+    // The choices, as one bordered row.
+    let mut segments = div().flex().flex_row().border_1().border_color(c(0x3b4261));
+    let mut segment = |segments: Div, id: &'static str, label: &'static str, selected: bool, available: bool, chosen: Options, cx: &mut Context<Installer>| {
+        let mut el = div().id(id).px(px(14.)).py(px(7.)).text_size(px(13.)).child(label);
+        el = if selected {
+            el.bg(ca(0x7aa2f726)).text_color(c(BLUE)).font_weight(FontWeight::SEMIBOLD)
+        } else if available {
+            el.text_color(c(TEXT)).cursor_pointer()
+        } else {
+            let tip = unavailable.clone();
+            el.text_color(c(MUTED)).opacity(0.6).tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+        };
+        if available && !selected {
+            el = pressable(el, link_ring, cx, move |this, _, _| this.send(Event::SetOptions(chosen.clone())));
+        }
+        segments.child(el)
+    };
+    let (label, explanation): (&str, String) = match kind_of {
+        OptionsFor::Helper => {
+            for (id, text, helper) in [("helper-dopamine", "Dopamine", Helper::Dopamine), ("helper-palera1n", "palera1n", Helper::Palera1n), ("helper-checkra1n", "checkra1n", Helper::Checkra1n)] {
+                let choice = view.helpers.iter().find(|c| c.value == helper).copied();
+                let (selected, available) = choice.map_or((false, false), |c| (c.selected, c.available));
+                segments = segment(segments, id, text, selected, available, Options { helper: Some(helper), ..options.clone() }, cx);
+            }
+            let line = match view.helpers.iter().find(|c| c.selected).map(|c| c.value) {
+                Some(Helper::Dopamine) => format!("Jailbreaks your {name} without a restart."),
+                Some(_) => format!("Restarts your {name} via DFU mode into a temporary jailbreak."),
+                None => String::new(),
+            };
+            ("Start the resize helper with", line)
+        }
+        OptionsFor::Start => {
+            for (id, text, start) in [("start-palera1n", "palera1n", Start::Palera1n), ("start-checkra1n", "checkra1n", Start::Checkra1n), ("start-ibss", "iBSS", Start::Ibss)] {
+                let choice = view.starts.iter().find(|c| c.value == start).copied();
+                let (selected, available) = choice.map_or((false, false), |c| (c.selected, c.available));
+                segments = segment(segments, id, text, selected, available, Options { start: Some(start), ..options.clone() }, cx);
+            }
+            let line = match view.starts.iter().find(|c| c.selected).map(|c| c.value) {
+                Some(Start::Ibss) => format!("Loads a patched iBoot, which starts {sys}."),
+                Some(_) => format!("Loads PongoOS, which starts {sys}."),
+                None => String::new(),
+            };
+            ("Start Omarchy with", line)
+        }
+    };
+    let first = div()
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .child(div().text_size(px(13.)).text_color(c(MUTED)).child(label))
+        .child(div().flex().flex_row().child(segments))
+        .child(div().text_size(px(13.)).text_color(c(MUTED)).child(explanation));
+
+    // A row: its name and what it does on the left, its value on the right.
+    let row = |title: &'static str, text: Option<String>, enabled: bool, value: AnyElement| {
+        let mut left = div().flex().flex_col().gap(px(3.)).flex_1().min_w(px(0.)).child(div().text_size(px(14.)).text_color(c(TEXT)).child(title));
+        if let Some(text) = text {
+            left = left.child(div().text_size(px(12.)).text_color(c(MUTED)).child(text));
+        }
+        div().w_full().flex().flex_row().items_center().gap(px(16.)).opacity(if enabled { 1. } else { 0.35 }).child(left).child(value)
+    };
+    // A value that steps through its choices when pressed.
+    let mut stepper = |id: &'static str, text: String, enabled: bool, next: Options, cx: &mut Context<Installer>| -> AnyElement {
+        let el = div()
+            .id(id)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .px(px(10.))
+            .py(px(5.))
+            .border_1()
+            .border_color(c(0x3b4261))
+            .text_size(px(13.))
+            .text_color(c(TEXT))
+            .child(text)
+            .child(icon("chevron-down", 13., c(MUTED)));
+        if enabled {
+            pressable(el.cursor_pointer(), link_ring, cx, move |this, _, _| this.send(Event::SetOptions(next.clone()))).into_any_element()
+        } else {
+            el.into_any_element()
+        }
+    };
+    let (palera1n_text, palera1n_next) = match options.palera1n {
+        Palera1n::Three => ("3.0 beta 4 (default)", Palera1n::Two),
+        Palera1n::Two => ("2.4", Palera1n::Three),
+    };
+    let reset_at = PORT_RESETS.iter().position(|r| *r == options.port_reset).unwrap_or(2);
+    let reset_text = match options.port_reset {
+        None => "Off".to_owned(),
+        Some(10) => "10 s (default)".to_owned(),
+        Some(seconds) => format!("{seconds} s"),
+    };
+    let mut body = dialog(520.)
+        .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).text_color(c(TITLE)).child("Options"))
+        .child(first)
+        .child(row("palera1n version", None, view.palera1n_enabled, stepper("palera1n-version", palera1n_text.into(), view.palera1n_enabled, Options { palera1n: palera1n_next, ..options.clone() }, cx)));
+    if view.port_reset_shown {
+        let next = Options { port_reset: PORT_RESETS[(reset_at + 1) % PORT_RESETS.len()], ..options.clone() };
+        body = body.child(row(
+            "Reset USB port after",
+            Some(format!("Brings your {name} back if it doesn't reconnect.")),
+            view.port_reset_enabled,
+            stepper("port-reset", reset_text, view.port_reset_enabled, next, cx),
+        ));
+    }
+    if view.busy_cpu_shown {
+        let on = options.busy_cpu;
+        let knob = div().w(px(14.)).h(px(14.)).rounded_full().bg(c(TEXT));
+        let mut toggle = div().id("busy-cpu").w(px(34.)).h(px(20.)).flex_none().rounded_full().px(px(3.)).flex().flex_row().items_center().bg(c(if on { BLUE } else { 0x3b4261 }));
+        toggle = if on { toggle.justify_end() } else { toggle.justify_start() };
+        let toggle = toggle.child(knob);
+        let next = Options { busy_cpu: !on, ..options.clone() };
+        let value = if view.busy_cpu_enabled {
+            pressable(toggle.cursor_pointer(), link_ring, cx, move |this, _, _| this.send(Event::SetOptions(next.clone()))).into_any_element()
+        } else {
+            toggle.into_any_element()
+        };
+        body = body.child(row("Keep CPU cores busy", Some("Some computers only get in while they're under load.".into()), view.busy_cpu_enabled, value));
+    }
+    body.child(div().w_full().flex().flex_row().justify_end().pt(px(4.)).child(dialog_button("options-done", "Done", true, Some(focus), cx, |this, cx| {
+        this.options_open = None;
+        cx.notify();
+    })))
 }
 
 /// 1.4: are you sure you want to skip making room?

@@ -215,6 +215,8 @@ impl Tween {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum DialogKind {
     Skip,
+    /// The Options (2.4, 10.3).
+    Options,
     Trouble,
     Erase,
     /// palera1n waits for the cable to be replugged at the device.
@@ -314,6 +316,8 @@ pub struct Installer {
     pub drag: Option<Drag>,
     /// The trouble dialog (1.5) is open.
     pub trouble: bool,
+    /// The Options dialog is open, for the helper or for the start.
+    pub options_open: Option<orchard_flow::rules::OptionsFor>,
     /// The SSH explanation (3.2i) is open.
     pub ssh_info: bool,
     /// SSH was allowed for this install: 3.5 shows how to sign in.
@@ -493,6 +497,7 @@ impl Installer {
             self.refocus = true;
             // A new screen closes the trouble dialog; focus starts afresh.
             self.trouble = false;
+            self.options_open = None;
             self.ssh_info = false;
             self.details_info = false;
             self.guide = None;
@@ -1044,6 +1049,7 @@ pub fn run(app: Kind) {
                     since: Instant::now(),
                     drag: None,
                     trouble: false,
+                    options_open: None,
                     ssh_info: false,
                     ssh_chosen: false,
                     progress: Tween::new(0., 900.),
