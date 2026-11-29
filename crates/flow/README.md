@@ -32,8 +32,8 @@ first.
   and the work itself is the runtime's.
 - **No command or transaction framework.** The split and the install are each
   one fixed sequence with their own resume rule.
-- **One device at a time.** Several devices in DFU is a screen that asks to
-  unplug the others, not a device picker.
+- **One device at a time.** Several devices connected is a screen that asks
+  to unplug the others, not a device picker.
 - **One layout.** iPadOS plus one Omarchy A part. Everything outside iPadOS
   belongs to Omarchy A and is overwritten after an explicit warning.
 - **No exploit or chain code here.** This crate names the work; the app's
