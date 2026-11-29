@@ -862,16 +862,21 @@ fn create_account(installer: &Installer, account: &Account, ready: bool, cx: &mu
                     div()
                         .flex()
                         .flex_row()
-                        .items_center()
+                        .items_start()
                         .gap(px(8.))
-                        .child(div().text_size(px(14.)).text_color(c(SUBTITLE)).child(if installer.flow.resuming {
+                        .child(div().min_w(px(0.)).text_size(px(14.)).line_height(px(20.)).text_color(c(SUBTITLE)).child(if installer.flow.resuming {
                             "The install continues where it stopped once you've entered your account again."
+                        } else if cfg!(target_os = "macos") && !ready {
+                            // 11.9: macOS holds a USB device it hasn't seen
+                            // back until the user allows it, and the install
+                            // system is one.
+                            orchard_flow::for_device("Your iPad is getting ready in the meantime. If your Mac asks to allow an accessory, click Allow.")
                         } else {
                             orchard_flow::for_device("Your iPad is getting ready in the meantime.")
                         }))
                         // 3.2d: the start's Details, in a dialog (3.2e).
                         .when(!installer.flow.resuming, |d| {
-                            d.child(div().id("details-info").cursor_pointer().child(icon("info", 15., c(MUTED))).on_click(cx.listener(|this, _, _, cx| {
+                            d.child(div().id("details-info").flex_none().pt(px(2.5)).cursor_pointer().child(icon("info", 15., c(MUTED))).on_click(cx.listener(|this, _, _, cx| {
                                 this.details_info = true;
                                 cx.notify();
                             })))
