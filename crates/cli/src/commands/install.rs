@@ -46,6 +46,9 @@ pub struct InstallArgs {
     /// goes into the existing split.
     #[arg(long, num_args = 0..=1, value_name = "GB")]
     pub split: Option<Option<u32>>,
+    /// Don't resize and don't ask: the system goes into the existing split
+    #[arg(long, conflicts_with = "split")]
+    pub no_split: bool,
     /// Approve erasing the partitions after iPadOS
     #[arg(long)]
     pub yes: bool,
@@ -1381,7 +1384,7 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
     }
     let mut shared = Shared::new(App::Installer, args.wait, global);
     let mut found: Option<UsbMode> = None;
-    let mut resize: Option<bool> = None;
+    let mut resize_chosen: Option<bool> = None;
     let mut sign_in = Asked::default();
     let mut code = Asked::default();
     let mut pwned_failed = 0u32;
@@ -1589,13 +1592,29 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
                     if view.board_notice {
                         board_notice(&mut out, device);
                     }
-                    // Resizing is opt-in: --split, or yes to the question.
-                    let resize = *resize.get_or_insert_with(|| {
-                        args.split.is_some() || {
-                            let q = vec![s(orchard_flow::for_device("  Resize iPadOS first? "), FG), s(format!("Without resizing, {name} goes into the existing split. "), MUTED), s("[y/N] ", MUTED)];
-                            matches!(out.term.ask(q, false).as_deref().map(str::trim), Some("y" | "Y" | "yes"))
+                    // --split or --no-split, else chosen here; without a
+                    // terminal nothing is resized.
+                    let resize = match resize_chosen {
+                        Some(resize) => resize,
+                        None if args.split.is_some() => true,
+                        None if args.no_split || !out.term.tty => false,
+                        None => {
+                            out.term.blank();
+                            out.heading("Next, make room", None);
+                            let rows = vec![
+                                vec![s(format!("{:<24}", "Split the storage"), FG), s(orchard_flow::for_device(&format!("iPadOS gives up space for {name}")), MUTED)],
+                                vec![s(format!("{:<24}", "Skip this step"), FG), s(orchard_flow::for_device("only if this iPad has been set up before"), MUTED)],
+                            ];
+                            match out.term.pick(&rows, 0, "↑ ↓ choose · Enter go on · Esc leave") {
+                                Some(index) => index == 0,
+                                None => {
+                                    send(Event::Quit);
+                                    return finish(&mut out, Exit::Interrupted, "interrupted", "left the choice");
+                                }
+                            }
                         }
-                    });
+                    };
+                    resize_chosen = Some(resize);
                     if resize {
                         // "Which iPadOS is on it?", where the device can't say.
                         if view.version_question {
@@ -1729,7 +1748,7 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
             State::NotPrepared { .. } => {
                 out.term.live(None);
                 out.fail(orchard_flow::for_device("Your iPad's storage isn't split yet"));
-                out.sub(orchard_flow::for_device(&format!("{name} goes into storage split off from iPadOS. Run again and resize iPadOS first (answer y, or --split).")).to_owned());
+                out.sub(orchard_flow::for_device(&format!("{name} goes into storage split off from iPadOS. Run again and split the storage first (choose it, or --split).")).to_owned());
                 out.event(json!({"event": "needs", "action": "input", "flag": "--split"}));
                 send(Event::Quit);
                 std::thread::sleep(Duration::from_secs(1));

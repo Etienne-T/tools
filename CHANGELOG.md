@@ -17,6 +17,8 @@ and fails if it is missing or empty.
   With the Dopamine helper it asks for the Apple ID, its password and
   Apple's code, lists the steps on the device, and `r` installs the helper
   app again.
+- Without `--split` or the new `--no-split`, `install` offers both in the
+  terminal, to choose with the arrow keys, in place of a yes/no question.
 - `install --access palera1n|checkra1n|dopamine` names the helper that
   resizes; `--ios VERSION` answers which iPadOS a device in DFU or recovery
   mode has; `--apple-id` and `--apple-password-file` answer the sign-in.

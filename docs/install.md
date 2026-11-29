@@ -30,8 +30,9 @@ the release. Each file is checked before it is used.
    ([Finding the device](#finding-the-device)).
 2. **The storage.** The system goes into the space after iPadOS.
    `--split [GB]` resizes iPadOS first to make that space: with a number it
-   is the system's size, without one it is asked. With a terminal and no
-   `--split`, the run asks whether to resize. Resizing runs a helper in
+   is the system's size, without one it is asked. `--no-split` installs into
+   the existing split. With a terminal and neither, the run offers both to
+   choose from. Resizing runs a helper in
    iPadOS ([The helper that resizes](#the-helper-that-resizes)).
 3. **DFU mode.** To start the install system, orchard restarts the device
    into recovery mode and guides it from there into DFU mode
