@@ -1114,6 +1114,11 @@ impl Shared {
             out.event(json!({"event": "needs", "action": "restart", "device": device.name, "steps": steps}));
             out.warn(orchard_flow::for_device(&format!("Restart your iPad normally first: {steps}. The installer goes on by itself.")));
         }
+        // On a Mac the Finder offers to update or restore a device in
+        // recovery mode.
+        if first && cfg!(target_os = "macos") && seen != Some(UsbMode::Dfu) {
+            out.warn(orchard_flow::for_device("Your Mac may ask to update or restore your iPad. Click Cancel there."));
+        }
         // Its heading shows once, and again when the guided run is over.
         if !first && !self.guide_ended {
             if let Some(run) = &run {

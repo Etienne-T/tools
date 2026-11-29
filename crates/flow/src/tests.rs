@@ -892,15 +892,21 @@ fn fetches(effects: &[Effect]) -> Vec<Asset> {
 }
 
 #[test]
-fn root_image_and_palera1n_start_at_launch() {
+fn the_root_image_starts_at_launch_and_the_tools_with_the_device() {
     let (_, e) = steps(App::Installer, vec![Event::Started]);
-    assert_eq!(fetches(&e), vec![Asset::RootImage, Asset::Palera1n]);
+    assert_eq!(fetches(&e), vec![Asset::RootImage], "which tools is the device's to say");
+    // Done in the Options: the tools of what was chosen.
+    let (flow, _) = steps(App::Installer, vec![Event::Started, dfu(ipad6())]);
+    let (_, e) = step(App::Installer, flow, Event::OptionsDone);
+    assert_eq!(fetches(&e), vec![Asset::Palera1n]);
+    let (_, e) = steps(App::Installer, vec![Event::Started, Event::OptionsDone]);
+    assert!(fetches(&e).iter().all(|a| *a != Asset::Palera1n), "no device, no tools yet");
 }
 
 #[test]
 fn board_assets_start_once_the_board_is_known() {
     let (flow, e) = steps(App::Installer, vec![Event::Started, dfu(ipad6())]);
-    assert_eq!(fetches(&e), vec![Asset::RootImage, Asset::Palera1n, Asset::PlatformLayer, Asset::Firmware, Asset::Chain, Asset::KernelPackage]);
+    assert_eq!(fetches(&e), vec![Asset::RootImage, Asset::PlatformLayer, Asset::Firmware, Asset::Chain, Asset::KernelPackage, Asset::Palera1n]);
     let (_, again) = step(App::Installer, flow, Event::Skip);
     assert!(fetches(&again).is_empty(), "nothing starts twice");
 }

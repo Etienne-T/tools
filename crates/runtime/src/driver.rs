@@ -429,7 +429,13 @@ impl<O: Observer> Driver<O> {
                         let _ = events.send(event);
                     });
                 }
-                effect if self.fetch => self.executor.run(&effect, next.state.device()),
+                effect if self.fetch => {
+                    // Which tools: the ones of the helper and start in effect.
+                    if effect == Effect::Fetch(orchard_flow::Asset::Palera1n) {
+                        self.executor.want(crate::exec::tools_of(self.app, &next));
+                    }
+                    self.executor.run(&effect, next.state.device())
+                }
                 _ => {}
             }
         }

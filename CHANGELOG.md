@@ -39,6 +39,15 @@ and fails if it is missing or empty.
 
 ### Installer and launcher
 
+- The tools a device is started with are fetched once the device is found:
+  those of the helper and the way of starting in effect for it, and those
+  chosen in the Options when the dialog is closed with Done. Before, only
+  palera1n came ahead, for every device, and the rest at its step.
+- On a Mac, the DFU steps say that the Finder may ask to update or restore
+  the device, and to click Cancel there.
+- A device that needs a board for pwned DFU mode is left running iOS when
+  the split is skipped, and restarted normally after the split: the board
+  takes it from a normal iOS.
 - Installing the helper app shows Details with each step. A locked device
   is said in plain words instead of Xcode's output. The signing profile of
   an earlier run is used again while it lasts, so a second try starts at

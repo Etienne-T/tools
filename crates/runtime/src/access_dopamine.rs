@@ -733,6 +733,12 @@ pub fn install(executor: &Executor, access: &Access, signer: &Signer, udid: &str
     done
 }
 
+/// The pinned Dopamine, into the cache ahead of its use.
+pub fn fetch(executor: &Executor) -> Result<()> {
+    let receipt = Receipt { url: DOPAMINE.into(), bytes: DOPAMINE_BYTES, sha256: DOPAMINE_SHA256.into(), expanded_bytes: None };
+    executor.download(&receipt).map(drop)
+}
+
 /// Whether xtool holds an Apple sign-in from an earlier run.
 pub fn signed_in(executor: &Executor) -> Result<bool> {
     let xtool = xtool(executor)?;

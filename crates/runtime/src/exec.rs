@@ -27,6 +27,47 @@ pub type Resolved = Option<(Package, PathBuf)>;
 /// A local file's hash as checked, with the size and modification time it had.
 type Checked = (String, u64, Option<std::time::SystemTime>);
 
+/// A tool that starts a device, fetched ahead of its use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tool {
+    Palera1n { two: bool },
+    Checkra1n,
+    /// The iBSS route's way into the boot ROM.
+    Gaster,
+    /// The app the helper app is put into.
+    Dopamine,
+}
+
+/// The tools of the helper and the start in effect in `flow`.
+pub fn tools_of(app: orchard_flow::App, flow: &orchard_flow::Flow) -> Vec<Tool> {
+    use orchard_flow::{Helper, Start};
+    let two = flow.options.palera1n == orchard_flow::Palera1n::Two;
+    let mut tools = Vec::new();
+    let mut add = |tool| {
+        if !tools.contains(&tool) {
+            tools.push(tool);
+        }
+    };
+    if app == orchard_flow::App::Installer {
+        match flow.helper() {
+            Some(Helper::Palera1n) => add(Tool::Palera1n { two }),
+            Some(Helper::Checkra1n) => add(Tool::Checkra1n),
+            Some(Helper::Dopamine) => add(Tool::Dopamine),
+            None => {}
+        }
+    }
+    // Out of pwned DFU mode only iBSS starts; elsewhere what is chosen.
+    let device = flow.state.device();
+    let needs_pwned = device.is_some_and(|d| d.routes.needs_pwned());
+    match device.and_then(|d| orchard_flow::rules::start(&flow.options, d, needs_pwned)) {
+        Some(Start::Palera1n) => add(Tool::Palera1n { two }),
+        Some(Start::Checkra1n) => add(Tool::Checkra1n),
+        Some(Start::Ibss) => add(Tool::Gaster),
+        None => {}
+    }
+    tools
+}
+
 #[derive(Clone)]
 pub struct Executor {
     /// A board data directory given for development (`--data`).
@@ -52,6 +93,8 @@ pub struct Executor {
     /// modification time they had then: hashed once, not before every use
     /// (the root image is 747 MB, about 3 s each time).
     verified: Arc<Mutex<HashMap<PathBuf, Checked>>>,
+    /// The tools the next fetch of them brings (`want`).
+    wanted: Arc<Mutex<Vec<Tool>>>,
     /// A Pongo to use instead of the release's (`--pongo`, testing a build).
     pongo: Option<PathBuf>,
     /// The boot route asked for (`--boot`, else ORCHARD_BOOT).
@@ -78,7 +121,12 @@ impl Executor {
     }
 
     pub fn new(data: Option<&Path>, cache: &Path, events: Sender<Event>) -> Executor {
-        Executor { explicit_data: data.map(Path::to_owned), data: Arc::default(), cache: cache.to_owned(), events, release: Arc::default(), release_arm: Arc::default(), kernel: Arc::default(), index: String::new(), companion: None, overlay: Arc::default(), verified: Arc::default(), pongo: None, boot: crate::flags::boot(), m1n1: None, platform: None, downloads: Arc::default(), tools: Arc::default(), serials: Arc::default() }
+        Executor { explicit_data: data.map(Path::to_owned), data: Arc::default(), cache: cache.to_owned(), events, release: Arc::default(), release_arm: Arc::default(), kernel: Arc::default(), index: String::new(), companion: None, overlay: Arc::default(), verified: Arc::default(), pongo: None, boot: crate::flags::boot(), m1n1: None, platform: None, downloads: Arc::default(), tools: Arc::default(), wanted: Arc::default(), serials: Arc::default() }
+    }
+
+    /// The tools the next `Fetch(Asset::Palera1n)` brings.
+    pub fn want(&self, tools: Vec<Tool>) {
+        *self.wanted.lock().expect("wanted lock") = tools;
     }
 
     /// A device's serial number was seen (iBoot says it in recovery mode).
@@ -180,12 +228,36 @@ impl Executor {
                 let store = self.cache.join("store");
                 firmware_build::build(&self.data()?, Some(&store), board, &out, &request).map(drop)
             }
+            // The tools the helper and the start in effect run: each is
+            // also fetched where it is used, so one missing here only
+            // costs its wait there.
             Asset::Palera1n => {
-                // The one that runs (ORCHARD_PALERA1N_BETA=0: v2.4).
-                let (pin, release) = crate::flags::palera1n_pin()
-                    .ok_or_else(|| Error::new(Code::NotFound, "palera1n publishes no build for this computer"))?;
-                // checkra1n is fetched when a start needs it (the checkra1n boot route).
-                self.palera1n(pin, release).map(drop)
+                let wanted = self.wanted.lock().expect("wanted lock").clone();
+                for tool in wanted {
+                    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+                    match tool {
+                        Tool::Palera1n { two } => {
+                            use orchard_flow::assets::{palera1n_2_pin, PALERA1N_2_RELEASE};
+                            // The one that runs: 2.4 when chosen, else the
+                            // environment's (ORCHARD_PALERA1N_BETA=0) or 3.0.
+                            let pinned = if two { palera1n_2_pin(os, arch).map(|p| (p, PALERA1N_2_RELEASE)) } else { crate::flags::palera1n_pin() };
+                            let (pin, release) = pinned.ok_or_else(|| Error::new(Code::NotFound, "palera1n publishes no build for this computer"))?;
+                            self.palera1n(pin, release)?;
+                        }
+                        Tool::Checkra1n => {
+                            if let Some((pin, release)) = crate::flags::checkra1n_pin() {
+                                self.palera1n(pin, release)?;
+                            }
+                        }
+                        Tool::Gaster => {
+                            use orchard_device::host::Connect;
+                            let store = orchard_cache::store::Store::open(Some(&self.cache))?;
+                            orchard_usb::Host.gaster_worker(&store)?;
+                        }
+                        Tool::Dopamine => crate::access_dopamine::fetch(self)?,
+                    }
+                }
+                Ok(())
             }
             Asset::KernelPackage => {
                 let board = need_board()?;

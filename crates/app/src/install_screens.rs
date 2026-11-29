@@ -633,6 +633,13 @@ fn dfu_again(installer: &mut Installer, device: &orchard_flow::Device, why: orch
     } else {
         reason
     };
+    // On a Mac the Finder offers to update or restore a device in recovery
+    // mode (5.14): said for the whole round, unless another line stands.
+    let reason = reason.or_else(|| {
+        (cfg!(target_os = "macos") && seen != Some(UsbMode::Dfu)).then(|| {
+            div().w_full().text_size(px(13.)).line_height(px(19.)).text_color(c(AMBER)).child(orchard_flow::for_device("Your Mac may ask to update or restore your iPad. Click Cancel there."))
+        })
+    });
     let at = match (&run, seen) {
         (Some(_), _) | (_, Some(UsbMode::Recovery)) => "recovery mode",
         (_, Some(UsbMode::Dfu)) => "DFU mode",

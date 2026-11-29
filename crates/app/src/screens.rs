@@ -1057,6 +1057,8 @@ fn options_dialog(installer: &Installer, focus: &gpui::FocusHandle, cx: &mut Con
         this.options_open = None;
         this.options_menu = None;
         this.options_tip = None;
+        // What was chosen is fetched now, ahead of its step.
+        this.send(Event::OptionsDone);
         cx.notify();
     })))
 }

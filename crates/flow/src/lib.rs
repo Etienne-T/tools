@@ -366,6 +366,8 @@ pub enum Event {
     MakeRoom,
     /// The Options as the dialog leaves them.
     SetOptions(Options),
+    /// The Options dialog was closed with Done: what was chosen is fetched.
+    OptionsDone,
     EditSignIn { apple_id: String, password: String },
     EditCode(String),
     SetOmarchySize(u32),
@@ -855,7 +857,7 @@ fn step_inner(app: App, mut flow: Flow, event: Event) -> (Flow, Vec<Effect>) {
     match event {
         Event::Started => {
             // The launcher installs nothing: only what starts the device.
-            let first: &[Asset] = if app == App::Launcher { &[Asset::Palera1n, Asset::Chain] } else { &assets::AT_START };
+            let first: &[Asset] = if app == App::Launcher { &[Asset::Chain] } else { &assets::AT_START };
             out.extend(fetch(flow.assets.start(first)));
             return (flow, out);
         }
@@ -869,6 +871,15 @@ fn step_inner(app: App, mut flow: Flow, event: Event) -> (Flow, Vec<Effect>) {
         }
         Event::SetOptions(options) => {
             flow.options = options;
+            return (flow, out);
+        }
+        // The tools of what was chosen, in place of the ones fetched for
+        // what was in effect before (the same ones are there at once).
+        Event::OptionsDone => {
+            if flow.state.device().is_some() {
+                flow.assets.set(Asset::Palera1n, AssetState::Fetching);
+                out.push(Effect::Fetch(Asset::Palera1n));
+            }
             return (flow, out);
         }
         // The restart into recovery mode didn't go out (no run from there yet).
@@ -1079,8 +1090,12 @@ fn step_inner(app: App, mut flow: Flow, event: Event) -> (Flow, Vec<Effect>) {
     }
     // The board is known from Found on: start its assets once.
     // (The launcher installs nothing: its Chain started at the start.)
-    if app == App::Installer && flow.state.device().is_some() && !matches!(flow.state, State::Unsupported { .. }) {
-        out.extend(fetch(flow.assets.start(&assets::WITH_BOARD)));
+    if flow.state.device().is_some() && !matches!(flow.state, State::Unsupported { .. }) {
+        if app == App::Installer {
+            out.extend(fetch(flow.assets.start(&assets::WITH_BOARD)));
+        }
+        // The tools of the helper and the start in effect for this device.
+        out.extend(fetch(flow.assets.start(&[Asset::Palera1n])));
     }
     route(&mut flow, effects, &mut out);
     (flow, out)
