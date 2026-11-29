@@ -106,3 +106,28 @@ tests and the scripted demo only:
 Not run on Linux at all (written on macOS): the udev rule (`setup usb`, and
 what `install` and `launch` install when access is refused), and `setup`'s
 package installs with apt, dnf and pacman.
+
+## A username of the user's choice (backlog)
+
+Today the release names its one user (`user` under `[install.account]`) and
+the image must already have it; the window shows it read-only. Wanted
+eventually: the user picks the name, checked against rules the release gives
+(for Omarchy, from its setup form: `^[a-z_][a-z0-9_-]*[$]?$`, at most 32
+characters, its list of reserved names; suggested keys `username_pattern`,
+`reserved_usernames`), in the window and with `--username`.
+
+Decided (2026-11-29): don't rename a baked-in user. Its per-user setup
+leaves the old name in the home folder and in system settings (greetd's
+configuration names it, written by `omarchy-system-login`), so a rename
+needs a fix-up from the distribution anyway. Instead the image ships no
+regular user; orchard's finish step creates it and runs the setup command
+the release declares, in the installed root (for full Omarchy:
+`omarchy-apply-system --install-user NAME` and `omarchy-system-login NAME
+--autologin`, which the image build runs for `tablet` today). A release that
+still names a baked-in user keeps today's behaviour.
+
+Backlogged because that setup then runs in the install environment on the
+device, written for a full system (it may need `/proc`, `/dev`, a network),
+and fails late if it fails. Needs: orchard (finish step, schema), tools
+(form field, `--username`, rules), omarchy-orchard (build without `tablet`,
+manifest).
