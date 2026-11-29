@@ -668,7 +668,7 @@ impl Installer {
             || matches!(self.flow.state, orchard_flow::State::Splitting { .. })
             // The waiting line's spinner, where no device is drawn: nothing
             // connected, and a device that is to be restarted normally.
-            || (!self.flow.welcome && !self.flow.refusing() && self.waiting_line())
+            || (!self.flow.welcome && (self.flow.refusing() || self.waiting_line()))
             // Waiting to show the replug hint.
             || (self.companion_lost_at.is_some() && !self.link_stuck())
     }
@@ -677,7 +677,8 @@ impl Installer {
     /// iPadOS…".
     fn waiting_line(&self) -> bool {
         match &self.flow.state {
-            orchard_flow::State::Connect => true,
+            // The cable art's waves too.
+            orchard_flow::State::Connect | orchard_flow::State::Several { .. } => true,
             orchard_flow::State::Found { device, mode, restart, .. } => {
                 let view = orchard_flow::rules::found(self.app, &self.flow.options, device, *mode, *restart);
                 !view.can_continue && view.next != orchard_flow::rules::Next::VersionUnsupported

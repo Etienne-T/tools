@@ -440,30 +440,36 @@ fn wordmark() -> Div {
 }
 
 /// The cable in its rings, where no one device is drawn (1.2, 1.3).
-fn cable_art(rgb: u32) -> Div {
-    let ring = |size: f32, alpha: u32| {
-        div().absolute().left(px((300. - size) / 2.)).top(px((300. - size) / 2.)).w(px(size)).h(px(size)).rounded_full().border_1().border_color(ca((rgb << 8) | alpha))
+fn cable_art(rgb: u32, seconds: f32) -> Div {
+    // Waves leave the plug and travel outward, fading as they grow, as
+    // they leave the device on the other screens (device::waves).
+    const PERIOD: f32 = 6.0;
+    const WAVES: usize = 3;
+    const FROM: f32 = 100.;
+    const TO: f32 = 300.;
+    let ring = |size: f32, alpha: f32| {
+        let color = gpui::Hsla { a: alpha, ..c(rgb) };
+        div().absolute().left(px((300. - size) / 2.)).top(px((300. - size) / 2.)).w(px(size)).h(px(size)).rounded_full().border_1().border_color(color)
     };
-    div()
-        .relative()
-        .w(px(300.))
-        .h(px(300.))
-        .flex_none()
-        .child(ring(300., 0x14))
-        .child(ring(220., 0x26))
-        .child(ring(150., 0x40))
-        .child(ring(100., 0x80).bg(ca((rgb << 8) | 0x12)).flex().items_center().justify_center().child(icon("plug", 36., c(rgb))))
+    let mut art = div().relative().w(px(300.)).h(px(300.)).flex_none();
+    for i in 0..WAVES {
+        let t = (seconds / PERIOD + i as f32 / WAVES as f32).rem_euclid(1.0);
+        let size = FROM + (TO - FROM) * (1. - (1. - t).powi(2));
+        // Fades in over the first tenth, then out as it grows.
+        art = art.child(ring(size, 0.4 * (t * 10.).min(1.) * (1. - t).powf(1.6)));
+    }
+    art.child(ring(100., 0.5).bg(ca((rgb << 8) | 0x12)).flex().items_center().justify_center().child(icon("plug", 36., c(rgb))))
 }
 
 /// The art beside a screen's text, as the device is on the other screens.
-fn beside_art(rgb: u32, text: Div) -> Div {
+fn beside_art(rgb: u32, seconds: f32, text: Div) -> Div {
     div()
         .w_full()
         .flex()
         .flex_row()
         .items_center()
         .gap(px(48.))
-        .child(div().w(px(328.)).flex_none().flex().flex_row().justify_center().child(cable_art(rgb)))
+        .child(div().w(px(328.)).flex_none().flex().flex_row().justify_center().child(cable_art(rgb, seconds)))
         .child(div().flex_1().min_w(px(0.)).child(text))
 }
 
@@ -481,7 +487,7 @@ fn connect(unresponsive: bool, seconds: f32) -> Div {
             div().w_full().text_size(px(13.)).line_height(px(19.)).text_color(c(AMBER)).child("An iPad is connected but isn't responding. Unplug the cable at your iPad and plug it back in."),
         );
     }
-    beside_art(BLUE, column().child(head).child(waiting_line("Looking for a device…", seconds)))
+    beside_art(BLUE, seconds, column().child(head).child(waiting_line("Looking for a device…", seconds)))
 }
 
 /// "Which iPadOS is on it?": asked where the device can't say.
@@ -653,7 +659,7 @@ const SUPPORTED_DEVICES: &str = "https://github.com/OrchardLinux/orchard/blob/ma
 /// Every Apple device on USB, by name and what it runs (1.3).
 /// With nothing but devices that other work holds, the words are the flow's
 /// for that (`in_use`): there is nothing to disconnect.
-fn several(devices: &[(String, String)], app: orchard_flow::App, in_use: Option<orchard_flow::InUse>) -> Div {
+fn several(devices: &[(String, String)], app: orchard_flow::App, in_use: Option<orchard_flow::InUse>, seconds: f32) -> Div {
     let (heading, hint) = match in_use {
         Some(said) => (said.title, said.hint),
         None => (
@@ -691,7 +697,7 @@ fn several(devices: &[(String, String)], app: orchard_flow::App, in_use: Option<
             .child(list)
             .child(div().text_size(px(14.)).text_color(c(SUBTITLE)).child(hint)),
     );
-    beside_art(AMBER, text)
+    beside_art(AMBER, seconds, text)
 }
 
 /// What covers the whole window, above the screen: 1.4's dialog.
@@ -1084,7 +1090,7 @@ pub fn text_column(installer: &mut Installer, kind: ScreenKind, cx: &mut Context
     // Other Apple devices on USB: nothing goes on until they're gone.
     if installer.flow.refusing() {
         let rows: Vec<(String, String)> = installer.flow.others.iter().map(|o| (o.name.clone(), o.mode.clone())).collect();
-        return several(&rows, installer.app, installer.flow.in_use()).into_any_element();
+        return several(&rows, installer.app, installer.flow.in_use(), installer.started.elapsed().as_secs_f32()).into_any_element();
     }
     if installer.app == orchard_flow::App::Launcher {
         if let Some(screen) = launcher_column(installer, cx) {
@@ -1103,7 +1109,7 @@ pub fn text_column(installer: &mut Installer, kind: ScreenKind, cx: &mut Context
         (State::Unsupported { device }, _) => unsupported(device, cx).into_any_element(),
         (State::Several { devices }, _) => {
             let rows: Vec<(String, String)> = devices.iter().map(|s| (s.device.name.clone(), mode_word(s.mode).unwrap_or(if matches!(s.device.model, Model::IpadHome | Model::IpadNoHome) { "iPadOS" } else { "iOS" }).to_owned())).collect();
-            several(&rows, installer.app, None).into_any_element()
+            several(&rows, installer.app, None, installer.started.elapsed().as_secs_f32()).into_any_element()
         }
         // Not drawn yet: the screen's name, so the flow can be followed.
         (_, kind) => column().child(div().text_size(px(24.)).text_color(c(TITLE)).child(format!("{kind:?}"))).into_any_element(),
