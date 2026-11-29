@@ -555,10 +555,15 @@ impl Executor {
             return Ok(path);
         }
         let partial = dir.join(format!("{}.partial", receipt.sha256));
-        let mut file = std::fs::File::create(&partial)?;
+        // What an earlier run got of it is kept and added to; the SHA-256
+        // over the whole file decides at the end, as for a fresh download.
         let mut hash = Sha256::new();
+        let mut offset = resume(&partial, receipt.bytes, &mut hash);
+        let mut file = match offset {
+            0 => std::fs::File::create(&partial)?,
+            _ => std::fs::OpenOptions::new().append(true).open(&partial)?,
+        };
         let mut http = Http::new(&receipt.url, receipt.bytes, TIMEOUT)?;
-        let mut offset = 0u64;
         while offset < receipt.bytes {
             let len = CHUNK.min((receipt.bytes - offset) as usize);
             let chunk = http.fetch(offset, len)?;
@@ -581,6 +586,32 @@ impl Executor {
         std::fs::rename(&partial, &path)?;
         Ok(path)
     }
+}
+
+/// The bytes of an unfinished download that are kept: all of `partial`
+/// while it is shorter than the file, hashed into `hash`. Zero where there
+/// is none or it can't be read; the download then starts over.
+fn resume(partial: &Path, bytes: u64, hash: &mut Sha256) -> u64 {
+    use std::io::Read;
+    let Ok(mut file) = std::fs::File::open(partial) else { return 0 };
+    if !file.metadata().is_ok_and(|m| m.len() > 0 && m.len() < bytes) {
+        return 0;
+    }
+    let mut read = Sha256::new();
+    let mut buffer = vec![0u8; 1 << 20];
+    let mut kept = 0u64;
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => {
+                read.update(&buffer[..n]);
+                kept += n as u64;
+            }
+            Err(_) => return 0,
+        }
+    }
+    *hash = read;
+    kept
 }
 
 /// The system image being downloaded: its SHA-256, the bytes that are in,
@@ -717,6 +748,25 @@ mod tests {
         let wrong = other.release().unwrap().platform_for("aa1").unwrap().layer.clone();
         std::fs::write(&layer, b"a layer built here").unwrap();
         assert_eq!(other.download(&wrong).unwrap_err().code, Code::Format);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An unfinished download is added to: its bytes count and are part
+    /// of the hash. One that is as long as the file, or gone, starts over.
+    #[test]
+    fn an_unfinished_download_is_continued() {
+        let dir = std::env::temp_dir().join(format!("resume-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let partial = dir.join("file.partial");
+        let mut hash = Sha256::new();
+        assert_eq!(resume(&partial, 6, &mut hash), 0);
+        std::fs::write(&partial, b"abc").unwrap();
+        assert_eq!(resume(&partial, 6, &mut hash), 3);
+        hash.update(b"def");
+        assert_eq!(hex(&hash.finalize()), hex(&Sha256::digest(b"abcdef")));
+        std::fs::write(&partial, b"abcdef").unwrap();
+        assert_eq!(resume(&partial, 6, &mut Sha256::new()), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

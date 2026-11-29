@@ -39,6 +39,9 @@ and fails if it is missing or empty.
 
 ### Installer and launcher
 
+- A download that was cut off goes on where it was when the installer or
+  `orchard install` is started again, in place of starting over. While the
+  install waits for the system image, it says how far the download is.
 - The installer, the launcher and `orchard install` read which helpers and
   ways of starting a device has from the release's board data; they dropped
   that file when unpacking it, and so offered palera1n alone.
