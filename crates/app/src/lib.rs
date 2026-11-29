@@ -978,6 +978,8 @@ fn options(app: Kind) -> Options {
     options.local = value("--local");
     options.companion = value("--companion");
     options.pongo = value("--pongo");
+    // A local m1n1 in place of the published one (the Mach-O build for iBSS).
+    options.m1n1 = value("--m1n1");
     // Device actions (palera1n, splitting, installing): always in a release
     // build; a debug build only with --live.
     options.live = args.iter().any(|a| a == "--live") || !cfg!(debug_assertions);
