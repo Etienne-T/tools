@@ -25,7 +25,7 @@ pub const TOOLS: [&str; 10] = [
 
 /// Static tools a tools directory may hold besides: payloads take them
 /// where they are there.
-pub const OPTIONAL_TOOLS: [&str; 1] = ["sfdisk"];
+pub const OPTIONAL_TOOLS: [&str; 2] = ["sfdisk", "orchard-disk-usb"];
 
 fn key_of(build: &Build, inputs: &[String]) -> Result<String> {
     let paths: Vec<&str> = inputs.iter().map(String::as_str).collect();

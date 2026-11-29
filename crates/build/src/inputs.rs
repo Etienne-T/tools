@@ -74,6 +74,12 @@ fn tool_paths(tools: &Path) -> Result<Value> {
         }
         paths.insert(name.to_owned(), json!(absolute(&tool)?));
     }
+    for name in components::OPTIONAL_TOOLS {
+        let tool = tools.join(name);
+        if tool.is_file() {
+            paths.insert(name.to_owned(), json!(absolute(&tool)?));
+        }
+    }
     Ok(Value::Object(paths))
 }
 
