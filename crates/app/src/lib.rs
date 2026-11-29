@@ -346,6 +346,8 @@ pub struct Installer {
     refocus: bool,
     /// The account form just opened: its password field is to take focus.
     focus_password: bool,
+    /// The sign-in's first field is to take focus (its form just opened).
+    focus_sign_in: bool,
     /// Whether a dialog showed last frame, to move focus into a new one.
     dialog_was: bool,
     /// The open dialog's default choice.
@@ -487,7 +489,7 @@ impl Installer {
 
     /// The Apple sign-in (7.1) and its code (7.4): the fields exist while
     /// their screen shows, and what is typed goes to the flow.
-    fn sync_sign_in(&mut self, cx: &mut Context<Self>) {
+    fn sync_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let field = |cx: &mut Context<Self>, mask| {
             let input = cx.new(|cx| input::TextInput::new(cx, "", mask, None));
             cx.observe(&input, |_, _, cx| cx.notify()).detach();
@@ -498,6 +500,7 @@ impl Installer {
                 self.sign_in_code = None;
                 if self.sign_in.is_none() {
                     self.sign_in = Some([field(cx, false), field(cx, true)]);
+                    self.focus_sign_in = true;
                 }
                 let typed: Vec<String> = self.sign_in.as_ref().unwrap().iter().map(|i| i.read(cx).text().to_string()).collect();
                 if typed[0] != *apple_id || typed[1] != *password {
@@ -508,6 +511,7 @@ impl Installer {
                 self.sign_in = None;
                 if self.sign_in_code.is_none() {
                     self.sign_in_code = Some(field(cx, false));
+                    self.focus_sign_in = true;
                 }
                 let typed = self.sign_in_code.as_ref().unwrap().read(cx).text().to_string();
                 if typed != *code {
@@ -518,6 +522,19 @@ impl Installer {
                 self.sign_in = None;
                 self.sign_in_code = None;
                 self.why_sign_in = false;
+                self.focus_sign_in = false;
+            }
+        }
+        // The first field takes focus as the form opens, as the account
+        // form's does (asked again until it holds).
+        let first = self.sign_in.as_ref().map(|f| f[0].clone()).or_else(|| self.sign_in_code.clone());
+        if let Some(first) = first.filter(|_| self.focus_sign_in && !screens::dialog_open(self)) {
+            let focus = gpui::Focusable::focus_handle(first.read(cx), cx);
+            if focus.is_focused(window) {
+                self.focus_sign_in = false;
+            } else {
+                window.focus(&focus);
+                window.request_animation_frame();
             }
         }
     }
@@ -765,7 +782,7 @@ impl Installer {
             window.focus(&self.root_focus);
         }
         self.sync_account(window, cx);
-        self.sync_sign_in(cx);
+        self.sync_sign_in(window, cx);
         self.slider_ring = keyboard() && self.slider_focus.is_focused(window);
         match &self.flow.state {
             orchard_flow::State::ChooseSplit { omarchy_gb, .. } => {
@@ -808,10 +825,9 @@ impl Installer {
             self.dialog_was = dialog;
             // The text fields draw themselves: redraw them so they join (or
             // leave) the Tab order with the dialog.
-            if let Some(inputs) = &self.inputs {
-                for input in inputs {
-                    input.update(cx, |_, cx| cx.notify());
-                }
+            let fields = self.inputs.iter().flatten().chain(self.sign_in.iter().flatten()).chain(self.sign_in_code.iter()).cloned().collect::<Vec<_>>();
+            for input in fields {
+                input.update(cx, |_, cx| cx.notify());
             }
             if dialog {
                 // Opening: remember what had focus; the dialog itself takes it,
@@ -1140,6 +1156,7 @@ pub fn run(app: Kind) {
                     slider_ring: false,
                     refocus: false,
                     focus_password: false,
+                    focus_sign_in: false,
                     dialog_was: false,
                     dialog_focus: cx.focus_handle().tab_stop(true).tab_index(0),
                     focus_before_dialog: None,
