@@ -39,6 +39,9 @@ and fails if it is missing or empty.
 
 ### Installer and launcher
 
+- The installer, the launcher and `orchard install` read which helpers and
+  ways of starting a device has from the release's board data; they dropped
+  that file when unpacking it, and so offered palera1n alone.
 - The installer and the launcher start from a device that runs iOS or iPadOS:
   plug it in, unlock it, tap Trust. They restart it into recovery mode
   themselves and guide the few seconds of buttons from there; the same
