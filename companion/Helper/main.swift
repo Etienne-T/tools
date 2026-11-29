@@ -6,6 +6,7 @@
 // arguments in a palera1n boot. The app inside Dopamine (App/EmbeddedApp.swift)
 // installs it as a launch daemon with
 //   --state-dir DIR --token HEX --ipc-dir DIR --embedded IDENTIFIER PROCESS
+//   --attempt-file FILE
 import Foundation
 import Darwin
 import ResizeCore
@@ -61,7 +62,14 @@ func log(_ message: String) {
 /// the app inside Dopamine is an installed app already.
 final class Launcher: @unchecked Sendable {
     private let lock = NSLock()
-    private var wanted = true
+    /// Inside Dopamine the app is opened after a screen restart it asked for itself:
+    /// the note of its attempt to get access (--attempt-file) is there then. Another
+    /// app's restart, with both installed, leaves this one closed.
+    private var wanted: Bool = {
+        let args = CommandLine.arguments
+        guard embedded != nil, let index = args.firstIndex(of: "--attempt-file"), index + 1 < args.count else { return true }
+        return FileManager.default.fileExists(atPath: args[index + 1])
+    }()
     private let bundleID = embedded?.identifier ?? overlayBundleID
     private let process = embedded?.process ?? "OrchardCompanion"
 

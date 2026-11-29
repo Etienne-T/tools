@@ -31,7 +31,10 @@ orchard-companion --state-dir /private/var/OrchardCompanion --token HEX
     --ipc-dir /private/var/OrchardCompanion/run --embedded IDENTIFIER PROCESS
 ```
 
-`--embedded` names the app to open (its bundle identifier and process name).
+`--embedded` names the app to open (its bundle identifier and process name). `--attempt-file FILE`
+is the app's note of an attempt to get access: the helper opens the app when it starts
+only while that note is there, so a screen restart another app asked for leaves this
+one closed.
 In `--ipc-dir` the helper makes the empty file `client.token` once it listens,
 which tells the app that its helper serves.
 

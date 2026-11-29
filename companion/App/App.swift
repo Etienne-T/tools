@@ -222,10 +222,8 @@ private final class ActionButton: UIButton {
         self.action = action
         super.init(frame: .zero)
         backgroundColor = .accent
-        setAttributedTitle(NSAttributedString(string: title, attributes: [.font: sans(17, semibold: true), .foregroundColor: UIColor.background]), for: .normal)
-        translatesAutoresizingMaskIntoConstraints = false
-        heightAnchor.constraint(equalToConstant: 48).isActive = true
-        widthAnchor.constraint(equalToConstant: 200).isActive = true
+        setAttributedTitle(NSAttributedString(string: title, attributes: [.font: sans(16, semibold: true), .foregroundColor: UIColor.background]), for: .normal)
+        contentEdgeInsets = UIEdgeInsets(top: 12, left: 28, bottom: 12, right: 28)
         addTarget(self, action: #selector(tapped), for: .touchUpInside)
     }
     required init?(coder: NSCoder) { nil }
@@ -233,32 +231,49 @@ private final class ActionButton: UIButton {
     @objc private func tapped() { action() }
 }
 
+/// The width of the Storage access page's steps and notice (9.1): 500, or what a
+/// narrower screen leaves.
+private func wide(_ view: UIView) {
+    view.widthAnchor.constraint(lessThanOrEqualToConstant: 500).isActive = true
+    let wanted = view.widthAnchor.constraint(equalToConstant: 500)
+    wanted.priority = .defaultHigh
+    wanted.isActive = true
+}
+
 /// Some devices restart their screen once before access; nothing can open the app again
 /// then, and what that restart was for holds only about 20 seconds.
 private func reopenNotice() -> UIView {
-    framed(label("If Orchard Installer doesn’t open again by itself, reopen it within 20 seconds.", sans(15), .body, lineSpacing: 6, center: true),
-           UIColor.amber.withAlphaComponent(0.05), UIColor.amber.withAlphaComponent(0.32), vertical: 10, horizontal: 16)
+    let text = label("If Orchard Installer doesn’t open again by itself, reopen it within 20 seconds.", sans(16, semibold: true), .rule, lineSpacing: 4)
+    text.numberOfLines = 0
+    let content = row([icon("timer", 18), text], spacing: 14)
+    let box = framed(content, UIColor.amber.withAlphaComponent(0.05), UIColor.amber.withAlphaComponent(0.32), vertical: 18, horizontal: 24)
+    box.translatesAutoresizingMaskIntoConstraints = false
+    wide(box)
+    return box
 }
 
-/// Storage access (the app inside Dopamine): with Continue, then with the spinner while
-/// access is obtained.
+/// Storage access (the app inside Dopamine, 9.1 and 9.2): with Continue, then with the
+/// spinner while access is obtained.
 private func storageAccess(working: Bool, proceed: @escaping () -> Void) -> UIView {
     let steps = UIStackView(arrangedSubviews: ["The screen restarts and open apps close", "Unlock the device when it is back",
                                                "Orchard Installer opens again by itself"].map {
-        row([label("→", mono(15), .accent), label($0, sans(16, semibold: true), .rule)], spacing: 12)
+        row([icon("arrow-right", 18), label($0, sans(16), .rule)], spacing: 14)
     })
     steps.axis = .vertical
     steps.alignment = .leading
     steps.spacing = 12
-    var views = [working ? badge(.accent, 0.08, fixed(Spinner(), 40, 40)) : badge(.accent, 0.12, label("→", mono(34), .accent)),
+    steps.translatesAutoresizingMaskIntoConstraints = false
+    wide(steps)
+    var views = [working ? badge(.accent, 0.08, fixed(Spinner(), 40, 40)) : badge(.accent, 0.12, icon("hard-drive", 38)),
                  heading("Storage access", "Orchard Installer needs access to your device’s storage. This takes about a minute."),
                  steps, reopenNotice()]
     if !working { views.append(ActionButton("Continue", action: proceed)) }
     return column(views)
 }
 
+/// 9.3.
 private func accessFailed(retry: @escaping () -> Void) -> UIView {
-    column([badge(.red, 0.12, icon("triangle-alert", 38)),
+    column([badge(.red, 0.12, icon("x", 38)),
             heading("Couldn’t get storage access", "Your storage was not changed."),
             reopenNotice(), ActionButton("Try again", action: retry)])
 }

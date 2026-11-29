@@ -27,7 +27,7 @@ if [ "${1:-}" = "--simulator" ]; then
   echo "Built $app"
   exit 0
 fi
-RESIZE_APFS_COMMIT=98d1c2fb646eb2c9c5a19b8818ce2101e3edf55d
+RESIZE_APFS_COMMIT=4d802d135e573389bdd6a5336749e2fba032500a
 resize=${RESIZE_APFS:-$PWD/../../worktrees/resize-shared-access}
 [ -d "$resize" ] || { echo "No resize-apfs checkout at $resize (set RESIZE_APFS)" >&2; exit 1; }
 resize=$(cd "$resize" && pwd)

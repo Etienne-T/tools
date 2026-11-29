@@ -39,6 +39,10 @@ and fails if it is missing or empty.
 
 ### Installer and launcher
 
+- The helper app on the device: its Storage access page is as designed
+  (icons, the steps in one line with their arrows, the amber note about
+  reopening the app). With Resize APFS on the same device, a screen restart
+  one app asked for no longer opens the other.
 - A download that was cut off goes on where it was when the installer or
   `orchard install` is started again, in place of starting over. While the
   install waits for the system image, it says how far the download is.
