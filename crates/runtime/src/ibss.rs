@@ -113,9 +113,7 @@ pub fn start(executor: &Executor, session: &mut Session<Host>, board: &str, keys
     let images = firmware.finish(&store)?;
     let restore = pack::restore(&chip, &images, &m1n1, &stub)?;
 
-    // gaster leaves the boot ROM mid-transfer: back to idle before an upload.
-    let mut dfu = session.dfu()?;
-    dfu.clear_status(session.timeout(Duration::from_secs(10))?).map_err(usb::error)?;
+    let mut dfu = idle_after_gaster(session, &mut say)?;
     dfu.reset().map_err(usb::error)?;
     drop(dfu);
     if session.wait_for(Mode::Dfu, Duration::from_secs(10))?.identity.pwned.as_deref() != Some("gaster") {
@@ -141,6 +139,34 @@ pub fn start(executor: &Executor, session: &mut Session<Host>, board: &str, keys
     }
 
     restore_kernel(session, &restore, &mut say)
+}
+
+/// gaster leaves the boot ROM mid-transfer: back to idle before an upload.
+/// The boot ROM connects again after gaster's last request, and the host
+/// can still list the connection that is going away: the device is opened
+/// again from its new connection, for up to ten seconds.
+fn idle_after_gaster(session: &mut Session<Host>, say: &mut dyn FnMut(&str)) -> Result<Box<dyn orchard_device::host::DfuMode>> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let error = match session.dfu() {
+            Ok(mut dfu) => match dfu.clear_status(session.timeout(Duration::from_secs(10))?) {
+                Ok(()) => return Ok(dfu),
+                Err(e) if e.kind == orchard_usb::Kind::Disconnected => usb::error(e),
+                Err(e) => return Err(usb::error(e)),
+            },
+            Err(e) => e,
+        };
+        if Instant::now() >= deadline {
+            return Err(error);
+        }
+        say("The boot ROM is connecting again; waiting for it");
+        std::thread::sleep(Duration::from_millis(250));
+        let left = deadline.saturating_duration_since(Instant::now());
+        session.wait_for(Mode::Dfu, left)?;
+        if session.device().identity.pwned.as_deref() != Some("gaster") {
+            return Err(fail("the boot ROM lost gaster's mark while it connected again"));
+        }
+    }
 }
 
 /// The patched iBoot shows up in recovery mode and takes the device tree,

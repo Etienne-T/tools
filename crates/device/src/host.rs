@@ -30,6 +30,17 @@ fn left_dfu(message: &str) -> bool {
     message.ends_with("tool exited with exit status: 3")
 }
 
+const ABORT_MAX: &str = "ORCHARD_GASTER_ABORT_MAX";
+
+/// The longest wait before the worker aborts a setup transfer, unless the
+/// caller set one. On Linux the default waits of up to 5 ms let most
+/// transfers go out whole, and the device leaves DFU mode within seconds;
+/// with no wait every transfer stays short and the setup wins.
+/// macOS keeps the worker's own round.
+fn abort_default(set: bool) -> Option<(&'static str, &'static str)> {
+    (cfg!(target_os = "linux") && !set).then_some((ABORT_MAX, "0"))
+}
+
 /// An outside tool and what it is run with. The entry that uses the tool
 /// decides all of it; the host writes the files out and runs the tool.
 pub struct Tool<'a> {
@@ -235,7 +246,13 @@ impl Connect for orchard_usb::Host {
             dir: &worker.dir,
         };
         orchard_cache::runlog::hide(ecid);
-        let reply = tool::reply(&tool, timeout, data.len(), bags.is_none(), inherit).map_err(|e| match left_dfu(&e.message) {
+        let inherit = |command: &mut std::process::Command| {
+            if let Some((name, value)) = abort_default(std::env::var_os(ABORT_MAX).is_some()) {
+                command.env(name, value);
+            }
+            inherit(command)
+        };
+        let reply = tool::reply(&tool, timeout, data.len(), bags.is_none(), &inherit).map_err(|e| match left_dfu(&e.message) {
             true => orchard_cache::Error::new(orchard_cache::Code::Io, "the device left DFU mode while gaster was entering the boot ROM")
                 .hint("it starts normally now; DFU mode again, entered from recovery mode, starts over"),
             false => e,
@@ -253,5 +270,18 @@ impl Connect for orchard_usb::Host {
     }
     fn m1n1(&mut self, device: &Device) -> Result<Box<dyn M1n1Proxy>, Error> {
         Ok(Box::new(Proxy::open(device)?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gaster_abort_default_on_linux_only_and_never_over_a_set_value() {
+        assert_eq!(abort_default(true), None);
+        let linux = abort_default(false);
+        assert_eq!(linux, cfg!(target_os = "linux").then_some(("ORCHARD_GASTER_ABORT_MAX", "0")));
+        assert!(left_dfu("gaster: tool exited with exit status: 3"));
     }
 }
