@@ -940,6 +940,10 @@ struct Shared {
     slow_said: bool,
     /// "…isn't responding" was said while nothing is found.
     unresponsive_said: bool,
+    /// "Unlock … and tap Trust" and "Restart … normally first" were said
+    /// for this DFU round.
+    trust_said: bool,
+    stuck_said: bool,
 }
 
 enum Next {
@@ -953,7 +957,7 @@ enum Next {
 impl Shared {
     fn new(app: App, wait: u64, global: &Global) -> Shared {
         let named = global.device.ecid.is_some() || global.device.location.is_some();
-        Shared { named, app, last: String::new(), waiting: Waiting::new(), stalled: false, others_said: Vec::new(), attempt_said: 1, stage_said: None, wait, guided: None, guide_ended: false, phase_said: None, retry_key: false, slow_said: false, unresponsive_said: false }
+        Shared { named, app, last: String::new(), waiting: Waiting::new(), stalled: false, others_said: Vec::new(), attempt_said: 1, stage_said: None, wait, guided: None, guide_ended: false, phase_said: None, retry_key: false, slow_said: false, unresponsive_said: false, trust_said: false, stuck_said: false }
     }
 
     /// The keys typed since the last call: the guided run's (returned as
@@ -1088,6 +1092,27 @@ impl Shared {
     /// In recovery mode the guided run takes the steps' place.
     fn dfu_again(&mut self, out: &mut Out, flow: &Flow, device: &orchard_flow::Device, why: Again, name: &str, wait: u64, first: bool) {
         let run = flow.state.recovery().filter(|_| out.term.tty).cloned();
+        let seen = match &flow.state {
+            State::DfuAgain { seen, .. } => *seen,
+            _ => None,
+        };
+        if first {
+            self.trust_said = false;
+            self.stuck_said = false;
+        }
+        // Locked, or not trusted yet: the installer keeps asking meanwhile.
+        if flow.enter_problem.is_some() && !self.trust_said {
+            self.trust_said = true;
+            out.event(json!({"event": "needs", "action": "unlock"}));
+            out.warn(orchard_flow::for_device("Unlock your iPad and tap Trust, so the installer can restart it."));
+        }
+        // Where the installer can't restart the device, the person does.
+        if run.is_none() && seen.is_some_and(orchard_flow::rules::user_restarts) && !self.stuck_said {
+            self.stuck_said = true;
+            let steps = orchard_flow::restart_steps(device.sequence);
+            out.event(json!({"event": "needs", "action": "restart", "device": device.name, "steps": steps}));
+            out.warn(orchard_flow::for_device(&format!("Restart your iPad normally first: {steps}. The installer goes on by itself.")));
+        }
         // Its heading shows once, and again when the guided run is over.
         if !first && !self.guide_ended {
             if let Some(run) = &run {
@@ -1100,17 +1125,24 @@ impl Shared {
             out.event(json!({"event": "retry", "reason": "start-failed"}));
         }
         let (title, sub): (String, String) = match why {
-            Again::Install => (format!("Next, install {name}"), orchard_flow::for_device("Put your iPad in DFU mode again, the same way as before.").to_owned()),
+            Again::Install if self.app == App::Launcher => (
+                orchard_flow::for_device("Put your iPad in DFU mode").to_owned(),
+                orchard_flow::for_device("Orchard then starts the system installed on your iPad.").to_owned(),
+            ),
+            Again::Install => (
+                orchard_flow::for_device("Put your iPad in DFU mode").to_owned(),
+                orchard_flow::for_device(&format!("The installer then starts your iPad and installs {name}.")).to_owned(),
+            ),
             Again::Retry | Again::RetryPrepare => (
                 orchard_flow::for_device("Starting your iPad didn't work").to_owned(),
-                format!("Put it in DFU mode again, the same way as before. {} then tries again.", orchard_flow::app_name(self.app)),
+                format!("Put it in DFU mode again. {} then tries again.", orchard_flow::app_name(self.app)),
             ),
             Again::Split | Again::Prepare => (
-                orchard_flow::for_device("Put your iPad in DFU mode again").to_owned(),
+                orchard_flow::for_device("Put your iPad in DFU mode").to_owned(),
                 orchard_flow::for_device(&format!("The installer then starts your iPad to split the storage between iPadOS and {name}.")).to_owned(),
             ),
             Again::CheckSplit => (
-                orchard_flow::for_device("Put your iPad in DFU mode again").to_owned(),
+                orchard_flow::for_device("Put your iPad in DFU mode").to_owned(),
                 orchard_flow::for_device("Your iPad restarted while the storage was being split. In DFU mode the installer can check it.").to_owned(),
             ),
         };
@@ -1127,6 +1159,14 @@ impl Shared {
                     out.heading(title, None);
                     out.sub(sub);
                 });
+            }
+            // In a terminal the installer restarts it into recovery mode,
+            // where the guided run takes over: nothing to do by hand yet.
+            None if out.term.tty && seen != Some(UsbMode::Dfu) && !self.guide_ended => {
+                out.term.blank();
+                out.heading(title, None);
+                out.sub(sub);
+                out.term.live_restart(vec![s(orchard_flow::for_device("Restarting your iPad into recovery mode"), SUB)]);
             }
             None => dfu_block(out, &title, Some(&sub), device.sequence, Some(&device.name), wait),
         }
