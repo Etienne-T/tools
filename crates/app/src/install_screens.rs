@@ -822,8 +822,10 @@ fn create_account(installer: &Installer, account: &Account, ready: bool, cx: &mu
         .child(row("Username", div().font_family(MONO).text_size(px(13.)).text_color(c(MUTED)).child(username).into_any_element(), true))
         .child(row("Password", secret(inputs, 0, cx), false))
         .child(row("Repeat password", secret(inputs, 1, cx), false))
-        .child(row("Lock screen PIN", secret(inputs, 2, cx), false))
-        .child(row("Repeat PIN", secret(inputs, 3, cx), false));
+        // Only where the release asks for a PIN.
+        .when(installer.pin, |form| {
+            form.child(row("Lock screen PIN", secret(inputs, 2, cx), false)).child(row("Repeat PIN", secret(inputs, 3, cx), false))
+        });
     let valid = account.valid();
     // The device is ready and a file of the system isn't: Install stays off.
     let downloading = installer.flow.downloading().is_some();

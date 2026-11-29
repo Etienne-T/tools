@@ -316,6 +316,8 @@ pub struct Installer {
     pub why_sign_in: bool,
     /// The account user the release creates.
     pub username: SharedString,
+    /// The release asks for a lock screen PIN.
+    pub pin: bool,
     /// The storage layout last shown, for the screens after the split.
     pub layout: Option<orchard_flow::Layout>,
     /// When the current screen appeared (elapsed times, estimates).
@@ -480,6 +482,7 @@ impl Installer {
             pin: texts[2].clone(),
             pin_again: texts[3].clone(),
             ssh: account.ssh,
+            pin_asked: self.pin,
         };
         self.ssh_chosen = account.ssh;
         if typed != *account {
@@ -1045,6 +1048,7 @@ pub fn run(app: Kind) {
         orchard_flow::set_system_name(&rel.name);
     }
     let title: SharedString = if launcher { "Orchard".into() } else { format!("Orchard Installer — {}", orchard_flow::system_name()).into() };
+    let pin = release.as_ref().is_none_or(|r| r.account_pin);
     let username: SharedString = release.and_then(|r| r.account_user).unwrap_or_else(|| "user".into()).into();
     Application::new().with_assets(assets::Assets).run(move |cx: &mut App| {
         let fonts = assets::FONTS.iter().map(|f| std::borrow::Cow::Borrowed(*f)).collect();
@@ -1144,6 +1148,7 @@ pub fn run(app: Kind) {
                     sign_in_code: None,
                     why_sign_in: false,
                     username: username.clone(),
+                    pin,
                     layout: None,
                     since: Instant::now(),
                     drag: None,

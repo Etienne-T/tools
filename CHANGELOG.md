@@ -16,6 +16,15 @@ and fails if it is missing or empty.
   and the iBSS goes out. The route waits up to 30 seconds for the device to
   connect again after gaster, says so once and again when it is back;
   `ORCHARD_GASTER_RECONNECT_SECONDS` sets the wait.
+- `orchard install` asks for a lock screen PIN only when the system being
+  installed uses one (full Omarchy doesn't); the account is done with the
+  password alone, and `--pin-file` is not needed.
+
+### Installer and launcher
+
+- The installer's account screen shows the lock screen PIN fields only when
+  the system being installed uses a PIN. Without one, the password alone
+  finishes the screen.
 
 ## [0.3.0] - 2026-11-29
 

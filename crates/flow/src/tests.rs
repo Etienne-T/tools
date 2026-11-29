@@ -89,7 +89,16 @@ fn account() -> Account {
         pin: "123456".into(),
         pin_again: "123456".into(),
         ssh: false,
+        pin_asked: true,
     }
+}
+
+#[test]
+fn pin_counts_only_where_the_release_asks_for_one() {
+    let no_pin = Account { pin: String::new(), pin_again: String::new(), ..account() };
+    assert!(!no_pin.valid());
+    assert!(Account { pin_asked: false, ..no_pin.clone() }.valid());
+    assert!(!Account { pin_asked: false, password_again: "other".into(), ..no_pin }.valid());
 }
 
 /// Runs events through `update` and returns the final state and all effects.

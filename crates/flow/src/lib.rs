@@ -231,17 +231,18 @@ pub struct Account {
     pub pin_again: String,
     /// "Allow SSH from this computer": import this computer's keys.
     pub ssh: bool,
+    /// The release asks for a lock screen PIN (`pin` under `[install.account]`).
+    pub pin_asked: bool,
 }
 
 impl Account {
+    /// Ready to install: the PIN counts only where the release asks for one.
     pub fn valid(&self) -> bool {
         !self.username.is_empty()
             && self.username.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
             && self.password.chars().count() >= 8
             && self.password == self.password_again
-            && self.pin.len() == 6
-            && self.pin.chars().all(|c| c.is_ascii_digit())
-            && self.pin == self.pin_again
+            && (!self.pin_asked || (self.pin.len() == 6 && self.pin.chars().all(|c| c.is_ascii_digit()) && self.pin == self.pin_again))
     }
 }
 
