@@ -377,6 +377,7 @@ pub fn inputs(global: &Global, args: &InputsArgs) -> Result<Output> {
         tools: args.tools.clone(),
         loaders: args.loader.iter().cloned().collect(),
         kernel_tree: args.kernel_tree.clone(),
+        parts: None,
     };
     let document = inputs::resolve(&build, &request)?;
     if let Some(parent) = args.output.parent().filter(|p| !p.as_os_str().is_empty()) {

@@ -33,6 +33,23 @@ pub struct Request {
     pub loaders: BTreeMap<String, PathBuf>,
     /// A developer's kernel tree to build every selected kernel from.
     pub kernel_tree: Option<PathBuf>,
+    /// The parts to get (a release's `inputs`); None: every part.
+    pub parts: Option<Vec<String>>,
+}
+
+impl Request {
+    fn wants(&self, part: &str) -> bool {
+        self.parts.as_ref().is_none_or(|parts| parts.iter().any(|p| p == part))
+    }
+}
+
+/// m1n1's 32-bit build, which the m1n1 producer writes beside `m1n1.bin`.
+fn m1n1_armv7(m1n1: &Path) -> Result<PathBuf> {
+    let path = m1n1.with_file_name("m1n1-armv7.macho");
+    if !path.is_file() {
+        return Err(Error::new(Code::NotFound, format!("missing component {}", path.display())));
+    }
+    Ok(path)
 }
 
 /// The commit orchard's data is at, and whether it differs from it.
@@ -138,14 +155,15 @@ pub fn resolve(build: &Build, request: &Request) -> Result<Value> {
             known.join(", ")
         )));
     }
-    let all_given = request.m1n1.is_some() && request.pongo.is_some() && request.tools.is_some();
+    let needed = |given: &Option<PathBuf>, part: &str| given.is_none() && request.wants(part);
+    let all_given = !needed(&request.m1n1, "m1n1") && !needed(&request.pongo, "pongo") && !needed(&request.tools, "tools");
     let found = if all_given {
         None
     } else {
         Some(components::shared(build)?)
     };
     let pick = |given: &Option<PathBuf>, index: usize| -> PathBuf {
-        given.clone().unwrap_or_else(|| {
+        given.clone().or_else(|| found.is_none().then(PathBuf::new)).unwrap_or_else(|| {
             let (pongo, m1n1, tools) = found.clone().expect("resolved when something is not given");
             [pongo, m1n1, tools][index].clone()
         })
@@ -155,26 +173,35 @@ pub fn resolve(build: &Build, request: &Request) -> Result<Value> {
         pick(&request.m1n1, 1),
         pick(&request.tools, 2),
     );
-    for path in [&m1n1, &pongo] {
+    let mut shared = Map::new();
+    for (part, path) in [("m1n1", &m1n1), ("pongo", &pongo)] {
+        if !request.wants(part) {
+            continue;
+        }
         if !path.is_file() {
             return Err(Error::new(
                 Code::NotFound,
                 format!("missing component {}", path.display()),
             ));
         }
+        shared.insert(part.to_owned(), json!(absolute(path)?));
+    }
+    if request.wants("tools") {
+        shared.insert("tools".to_owned(), tool_paths(&tools)?);
     }
     let mut platforms = Map::new();
     for name in &selected {
-        platforms.insert(
-            name.clone(),
-            json!({"kernel": bundle(build, name, request)?, "boards": platform::boards(root, name)?}),
-        );
+        let mut row = json!({"boards": platform::boards(root, name)?});
+        if request.wants("kernel") {
+            row["kernel"] = json!(bundle(build, name, request)?);
+        }
+        platforms.insert(name.clone(), row);
     }
     Ok(json!({
         "schema": SCHEMA,
         "orchard": revision(root),
         "platforms": platforms,
-        "shared": {"m1n1": absolute(&m1n1)?, "pongo": absolute(&pongo)?, "tools": tool_paths(&tools)?},
+        "shared": shared,
         "produced": build.explain.to_json(),
     }))
 }
@@ -197,40 +224,54 @@ fn resolve_armv7(build: &Build, selected: &[String], request: &Request) -> Resul
             selected.join(", ")
         )));
     }
-    let tools = match &request.tools {
-        Some(tools) => tools.clone(),
-        None => {
-            let first = boards[&selected[0]]
-                .keys()
-                .next()
-                .expect("a platform has a board");
-            components::tools(build, first)?
+    let mut shared = Map::new();
+    if request.wants("tools") {
+        let tools = match &request.tools {
+            Some(tools) => tools.clone(),
+            None => {
+                let first = boards[&selected[0]]
+                    .keys()
+                    .next()
+                    .expect("a platform has a board");
+                components::tools(build, first)?
+            }
+        };
+        shared.insert("tools".to_owned(), tool_paths(&tools)?);
+    }
+    // m1n1 and Pongo for the release's installer, which starts every device;
+    // m1n1's 32-bit build for these boards, from the same producer.
+    if request.wants("m1n1") || request.wants("m1n1-armv7") {
+        let m1n1 = match &request.m1n1 {
+            Some(given) => given.clone(),
+            None => match published::m1n1(build)? {
+                Some(found) => found,
+                None => components::build_m1n1(build)?,
+            },
+        };
+        if request.wants("m1n1") {
+            if !m1n1.is_file() {
+                return Err(Error::new(Code::NotFound, format!("missing component {}", m1n1.display())));
+            }
+            shared.insert("m1n1".to_owned(), json!(absolute(&m1n1)?));
         }
-    };
-    // For the release's installer, which starts every device.
-    let m1n1 = match &request.m1n1 {
-        Some(given) => given.clone(),
-        None => match published::m1n1(build)? {
-            Some(found) => found,
-            None => components::build_m1n1(build)?,
-        },
-    };
-    let pongo = match &request.pongo {
-        Some(given) => given.clone(),
-        None => components::pongo(build)?,
-    };
-    for path in [&m1n1, &pongo] {
-        if !path.is_file() {
-            return Err(Error::new(
-                Code::NotFound,
-                format!("missing component {}", path.display()),
-            ));
+        if request.wants("m1n1-armv7") {
+            shared.insert("m1n1_armv7".to_owned(), json!(absolute(&m1n1_armv7(&m1n1)?)?));
         }
+    }
+    if request.wants("pongo") {
+        let pongo = match &request.pongo {
+            Some(given) => given.clone(),
+            None => components::pongo(build)?,
+        };
+        if !pongo.is_file() {
+            return Err(Error::new(Code::NotFound, format!("missing component {}", pongo.display())));
+        }
+        shared.insert("pongo".to_owned(), json!(absolute(&pongo)?));
     }
     let mut platforms = Map::new();
     for name in selected {
         let mut loaders = Map::new();
-        for board in boards[name].keys() {
+        for board in boards[name].keys().filter(|_| request.wants("cascadia")) {
             let loader = match request.loaders.get(board) {
                 Some(given) => given.clone(),
                 None if cascadia_profile(root, board).is_ok() => cascadia_loader(build, board)?,
@@ -244,17 +285,46 @@ fn resolve_armv7(build: &Build, selected: &[String], request: &Request) -> Resul
             }
             loaders.insert(board.clone(), json!(absolute(&loader)?));
         }
-        platforms.insert(
-            name.clone(),
-            json!({"kernel": bundle(build, name, request)?, "boards": boards[name], "loaders": loaders}),
-        );
+        let mut row = json!({"boards": boards[name], "loaders": loaders});
+        if request.wants("kernel") {
+            row["kernel"] = json!(bundle(build, name, request)?);
+        }
+        platforms.insert(name.clone(), row);
     }
     Ok(json!({
         "schema": SCHEMA,
         "orchard": revision(root),
         "architecture": "arm",
         "platforms": platforms,
-        "shared": {"m1n1": absolute(&m1n1)?, "pongo": absolute(&pongo)?, "tools": tool_paths(&tools)?},
+        "shared": shared,
         "produced": build.explain.to_json(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_parts_asked_for_are_got() {
+        let data = crate::platform::tests::data();
+        let cache = tempfile::tempdir().unwrap();
+        let store = orchard_cache::store::Store::open(Some(cache.path())).unwrap();
+        let say = |_: &str| {};
+        let build = Build::new(data.path(), &store, &say).unwrap();
+        let tools = tempfile::tempdir().unwrap();
+        for name in TOOLS {
+            std::fs::write(tools.path().join(name), name).unwrap();
+        }
+        let request = Request {
+            platforms: vec!["wide".into()],
+            tools: Some(tools.path().to_owned()),
+            parts: Some(vec!["tools".into()]),
+            ..Default::default()
+        };
+        let document = resolve(&build, &request).unwrap();
+        assert_eq!(document["shared"].as_object().unwrap().keys().collect::<Vec<_>>(), ["tools"]);
+        assert!(document["platforms"]["wide"].get("kernel").is_none());
+        assert!(document["platforms"]["wide"]["boards"].is_object());
+    }
 }

@@ -11,6 +11,13 @@ and fails if it is missing or empty.
 
 ### Command line
 
+- `orchard build` in a distribution gets the orchard parts the release
+  declares (`inputs` under `[release]` in its `orchard.toml`) before it runs
+  the build script, and hands them over as `--inputs FILE`. Build scripts
+  no longer call `orchard` back: `ORCHARD_TOOL`, `ORCHARD_CACHE` and
+  `ORCHARD_KERNEL_TREE` are gone. A distribution without `inputs` is
+  refused with what to add.
+
 - On Linux, the ibss route gets past gaster: the device no longer connects
   and disconnects over and over after "Now you can boot untrusted images",
   and the iBSS goes out. The route waits up to 30 seconds for the device to

@@ -150,9 +150,9 @@ to the run's log.
 | `ORCHARD_BUILD_NATIVE=1` | the recipes build on this host instead of in Podman (CI builders); part of the kernel's key with `ORCHARD_BUILD_ENV_ID` |
 | `ORCHARD_KERNEL_JOBS`, `ORCHARD_CCACHE` | read by the kernel recipe |
 
-A distribution's build script is given `ORCHARD_CHECKOUT`, `ORCHARD_TOOL`,
-`ORCHARD_PYTHON`, `ORCHARD_CACHE`, `ORCHARD_KERNEL_TREE` and
-`ORCHARD_PACKAGES` ([build.md](build.md#a-distributions-release)).
+A distribution's build script is given `ORCHARD_CHECKOUT`, `ORCHARD_PYTHON`
+and `ORCHARD_PACKAGES`, and its orchard parts as `--inputs FILE`
+([build.md](build.md#a-distributions-release)).
 
 ### Boot commands and firmware
 
