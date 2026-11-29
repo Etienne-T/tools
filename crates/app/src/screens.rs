@@ -484,7 +484,7 @@ fn connect(unresponsive: bool, seconds: f32) -> Div {
         .child(paragraph("Plug your iPad or iPhone into this computer with a USB cable. Then unlock it and tap Trust."));
     if unresponsive {
         head = head.child(
-            div().w_full().text_size(px(13.)).line_height(px(19.)).text_color(c(AMBER)).child("An iPad is connected but isn't responding. Unplug the cable at your iPad and plug it back in."),
+            div().w_full().text_size(px(13.)).line_height(px(19.)).text_color(c(AMBER)).child("A device is connected but isn't responding. Unplug the cable at the device and plug it back in."),
         );
     }
     beside_art(BLUE, seconds, column().child(head).child(waiting_line("Looking for a device…", seconds)))
@@ -715,7 +715,10 @@ pub fn overlay(installer: &Installer, cx: &mut Context<Installer>) -> Option<Any
         crate::DialogKind::Trouble => crate::install_screens::trouble_dialog(&focus, cx),
         crate::DialogKind::SshInfo => crate::install_screens::ssh_dialog(installer, &focus, cx),
         crate::DialogKind::Details => crate::details::dialog(installer, &focus, cx),
-        crate::DialogKind::Skip => skip_dialog(&focus, cx),
+        crate::DialogKind::Skip => {
+            let restarts = matches!(installer.flow.state, State::Found { mode: orchard_flow::UsbMode::Normal, .. });
+            skip_dialog(restarts, &focus, cx)
+        }
         crate::DialogKind::WhySignIn => crate::install_screens::why_sign_in_dialog(installer, &focus, cx),
         crate::DialogKind::Options => options_dialog(installer, &focus, cx),
         crate::DialogKind::Replug => crate::install_screens::replug_dialog(),
@@ -1057,8 +1060,7 @@ fn options_dialog(installer: &Installer, focus: &gpui::FocusHandle, cx: &mut Con
 }
 
 /// 1.4: are you sure you want to skip making room?
-fn skip_dialog(focus: &gpui::FocusHandle, cx: &mut Context<Installer>) -> Div {
-    
+fn skip_dialog(restarts: bool, focus: &gpui::FocusHandle, cx: &mut Context<Installer>) -> Div {
     dialog(440.)
         .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).text_color(c(TITLE)).child("Skip this step?"))
         .child(
@@ -1068,7 +1070,14 @@ fn skip_dialog(focus: &gpui::FocusHandle, cx: &mut Context<Installer>) -> Div {
                 .flex_col()
                 .gap(px(10.))
                 .child(paragraph(format!("{} can only be installed into storage that has been split off for it. That happens once, during the first install.", orchard_flow::system_name())))
-                .child(paragraph(orchard_flow::for_device("Only skip it if this iPad has been set up before."))),
+                .child(paragraph(orchard_flow::for_device("Only skip it if this iPad has been set up before.")))
+                // Out of iOS the install begins with a restart (2.5).
+                .when(restarts, |d| {
+                    d.child(paragraph(orchard_flow::for_device(&format!(
+                        "Your iPad then restarts and the installer walks you through the next steps to install {}.",
+                        orchard_flow::system_name()
+                    ))))
+                }),
         )
         .child(
             div()

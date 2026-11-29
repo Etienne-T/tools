@@ -809,7 +809,12 @@ pub fn device_os() -> &'static str {
 
 /// TEXT for the device kind: iPad words, or iPhone and iOS for kind 1.
 fn words_for(kind: u8, text: &str) -> String {
-    let (word, os) = if kind == 1 { ("iPhone", "iOS") } else { ("iPad", "iPadOS") };
+    // Before a device is known it is "your device" (and its system iOS).
+    let (word, os) = match kind {
+        1 => ("iPhone", "iOS"),
+        2 => ("device", "iOS"),
+        _ => ("iPad", "iPadOS"),
+    };
     text.replace("iPadOS", "\u{0}").replace("iPad", word).replace('\u{0}', os)
 }
 
@@ -833,8 +838,11 @@ pub fn for_device(text: &str) -> &'static str {
 
 pub fn step(app: App, flow: Flow, event: Event) -> (Flow, Vec<Effect>) {
     let (flow, effects) = step_inner(app, flow, event);
-    if let Some(device) = flow.state.device() {
-        set_device_model(device.model);
+    match flow.state.device() {
+        Some(device) => set_device_model(device.model),
+        // Nothing connected: the words are for no device in particular.
+        None if matches!(flow.state, State::Connect) => DEVICE_KIND.store(2, std::sync::atomic::Ordering::Relaxed),
+        None => {}
     }
     (flow, effects)
 }
