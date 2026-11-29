@@ -7,7 +7,7 @@ program it changes. When releasing, rename `[Unreleased]` to the version and
 date; the release workflow puts that section into the GitHub release notes
 and fails if it is missing or empty.
 
-## [0.2.1] - 2026-11-29
+## [0.3.0] - 2026-11-29
 
 ### Command line
 
@@ -36,11 +36,6 @@ and fails if it is missing or empty.
   snapshot and restarts the device, the command asks for DFU mode, starts it with
   checkra1n again and puts the app back, instead of waiting for an answer that
   cannot come.
-- The ibss route gets into the boot ROM on Linux computers where gaster lost
-  the device within seconds: gaster aborts each setup transfer at once there
-  (`ORCHARD_GASTER_ABORT_MAX` still sets it), and after gaster the route waits
-  for the device to connect again instead of failing with "DFU clear status:
-  the device disconnected".
 
 ### Installer and launcher
 
@@ -91,6 +86,21 @@ and fails if it is missing or empty.
 - `orchard install --json` and `orchard launch --json`: the state before a
   device is connected is `connect` (it was `waiting-for-dfu`), and several
   devices are `several`.
+
+
+## [0.2.1] - 2026-11-29
+
+### Command line
+
+- `resize --checkra1n` follows a restart: when Resize APFS renames iOS's update
+  snapshot and restarts the device, the command asks for DFU mode, starts it with
+  checkra1n again and puts the app back, instead of waiting for an answer that
+  cannot come.
+- The ibss route gets into the boot ROM on Linux computers where gaster lost
+  the device within seconds: gaster aborts each setup transfer at once there
+  (`ORCHARD_GASTER_ABORT_MAX` still sets it), and after gaster the route waits
+  for the device to connect again instead of failing with "DFU clear status:
+  the device disconnected".
 
 ## [0.2.0] - 2026-11-29
 
