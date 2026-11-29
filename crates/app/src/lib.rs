@@ -649,8 +649,24 @@ impl Installer {
             || self.progress.progress() < 1.
             || self.dialog_fade.progress() < 1.
             || matches!(self.flow.state, orchard_flow::State::Splitting { .. })
+            // The waiting line's spinner, where no device is drawn: nothing
+            // connected, and a device that is to be restarted normally.
+            || (!self.flow.welcome && !self.flow.refusing() && self.waiting_line())
             // Waiting to show the replug hint.
             || (self.companion_lost_at.is_some() && !self.link_stuck())
+    }
+
+    /// Whether the screen shows "Looking for a device…" or "Waiting for
+    /// iPadOS…".
+    fn waiting_line(&self) -> bool {
+        match &self.flow.state {
+            orchard_flow::State::Connect => true,
+            orchard_flow::State::Found { device, mode, restart, .. } => {
+                let view = orchard_flow::rules::found(self.app, &self.flow.options, device, *mode, *restart);
+                !view.can_continue && view.next != orchard_flow::rules::Next::VersionUnsupported
+            }
+            _ => false,
+        }
     }
 
     /// The text column's slide and fade after a change of screen.
