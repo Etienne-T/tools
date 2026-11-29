@@ -4,6 +4,9 @@ name: Release
 # and Linux (x86_64, aarch64), with the iPad companion they carry. A tag
 # vX.Y.Z (the workspace version) also attests the assets and drafts a release
 # with them; a distribution stamps the installer from it (packaging/stamp.py).
+# A pull request only runs the tests and the command line's smoke test on a
+# debug build, so its result is there in minutes; the release builds and
+# packages are for tags and manual runs.
 
 on:
   pull_request:
@@ -18,10 +21,15 @@ permissions:
 env:
   CARGO_INCREMENTAL: '0'
   CARGO_TERM_COLOR: never
+  # As in test.yml: the build cache's key covers every CARGO_ variable, so
+  # the workflows share caches only with the same ones.
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
 
 jobs:
   companion:
     name: Build the iPad companion
+    if: github.event_name != 'pull_request'
     runs-on: macos-15
     timeout-minutes: 20
     steps:
@@ -44,6 +52,7 @@ jobs:
         run: brew install ldid
 
       - name: Build
+        if: github.event_name != 'pull_request'
         env:
           RESIZE_APFS: ${{ github.workspace }}/resize-apfs
         run: companion/build.sh
@@ -57,6 +66,7 @@ jobs:
   macos:
     name: Build and test macOS
     needs: companion
+    if: ${{ !cancelled() && needs.companion.result != 'failure' }}
     runs-on: macos-15
     timeout-minutes: 60
     steps:
@@ -65,6 +75,7 @@ jobs:
           persist-credentials: false
 
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        if: github.event_name != 'pull_request'
         with:
           name: companion
           path: companion/out
@@ -75,6 +86,11 @@ jobs:
           rustup target add x86_64-apple-darwin --toolchain 1.98.0
 
       - uses: Swatinem/rust-cache@f13886b937689c021905a6b90929199931d60db1 # v2.8.1
+        with:
+          # A pull request restores what Test saved on main; a tag what the
+          # nightly saved, its release build.
+          shared-key: ${{ github.event_name == 'pull_request' && 'test' || 'release' }}
+          save-if: ${{ github.event_name != 'pull_request' }}
 
       # orchard's board data: a test reads every board's firmware recipe, so a
       # step orchard gains and the installer lacks fails here, not at a tester.
@@ -89,7 +105,17 @@ jobs:
           ORCHARD_TEST_DATA: ${{ github.workspace }}/orchard-data
         run: cargo test --workspace
 
+      # A pull request: the command line's smoke test on the debug build.
+      - name: Try the command line
+        if: github.event_name == 'pull_request'
+        env:
+          ORCHARD_BUILD: ${{ github.sha }}
+        run: |
+          cargo build -p orchard-cli
+          packaging/smoke-cli.sh target/debug/orchard
+
       - name: Build (Apple Silicon and Intel)
+        if: github.event_name != 'pull_request'
         env:
           MACOSX_DEPLOYMENT_TARGET: '11.0'
         run: |
@@ -101,6 +127,7 @@ jobs:
       # One file for Apple Silicon and Intel, signed ad hoc as the linker
       # signs each half: what install.sh and `orchard update` download.
       - name: Install and try the command line
+        if: github.event_name != 'pull_request'
         env:
           ORCHARD_BUILD: ${{ github.sha }}
           MACOSX_DEPLOYMENT_TARGET: '11.0'
@@ -114,6 +141,7 @@ jobs:
           packaging/smoke-cli.sh out/generic/orchard-macos
 
       - name: Package
+        if: github.event_name != 'pull_request'
         run: |
           packaging/build-macos.sh
           ditto -x -k out/generic/Orchard-macOS.zip "$RUNNER_TEMP/check"
@@ -121,6 +149,7 @@ jobs:
           "$RUNNER_TEMP/check/Orchard.app/Contents/MacOS/orchard-launcher" --version
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: github.event_name != 'pull_request'
         with:
           name: macos
           path: |
@@ -132,6 +161,7 @@ jobs:
   linux:
     name: Build and test Linux ${{ matrix.arch }}
     needs: companion
+    if: ${{ !cancelled() && needs.companion.result != 'failure' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
@@ -148,6 +178,7 @@ jobs:
           persist-credentials: false
 
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        if: github.event_name != 'pull_request'
         with:
           name: companion
           path: companion/out
@@ -162,6 +193,11 @@ jobs:
           rustup toolchain install 1.98.0 --profile minimal
 
       - uses: Swatinem/rust-cache@f13886b937689c021905a6b90929199931d60db1 # v2.8.1
+        with:
+          # A pull request restores what Test saved on main; a tag what the
+          # nightly saved, its release build.
+          shared-key: ${{ github.event_name == 'pull_request' && 'test' || 'release' }}
+          save-if: ${{ github.event_name != 'pull_request' }}
 
       # orchard's board data: a test reads every board's firmware recipe, so a
       # step orchard gains and the installer lacks fails here, not at a tester.
@@ -176,7 +212,17 @@ jobs:
           ORCHARD_TEST_DATA: ${{ github.workspace }}/orchard-data
         run: cargo test --workspace
 
+      # A pull request: the command line's smoke test on the debug build.
+      - name: Try the command line
+        if: github.event_name == 'pull_request'
+        env:
+          ORCHARD_BUILD: ${{ github.sha }}
+        run: |
+          cargo build -p orchard-cli
+          packaging/smoke-cli.sh target/debug/orchard
+
       - name: Build
+        if: github.event_name != 'pull_request'
         run: |
           cargo build --release -p orchard-installer-app
           mkdir -p out/linux
@@ -188,6 +234,7 @@ jobs:
       # The command line, as a person first meets it: installed by install.sh,
       # then used without a device.
       - name: Install and try the command line
+        if: github.event_name != 'pull_request'
         env:
           ORCHARD_BUILD: ${{ github.sha }}
         run: |
@@ -196,11 +243,13 @@ jobs:
 
       # After the smoke test: packaging starts out/generic afresh.
       - name: Package
+        if: github.event_name != 'pull_request'
         run: |
           packaging/package-linux.sh ${{ matrix.arch }}
           cp target/release/orchard out/generic/orchard-linux-${{ matrix.arch }}
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: github.event_name != 'pull_request'
         with:
           name: linux-${{ matrix.arch }}
           path: |
