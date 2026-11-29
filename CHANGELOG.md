@@ -9,6 +9,8 @@ and fails if it is missing or empty.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-11-30
+
 ### Command line
 
 - `orchard build` in a distribution gets the orchard parts the release
