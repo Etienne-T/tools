@@ -1,6 +1,6 @@
 #!/bin/sh
-# Install @NAME@'s installer and start it. It installs @NAME@ on the iPad, then
-# puts Orchard (the launcher) on this computer.
+# Install @NAME@'s installer and Orchard (the launcher, which starts an
+# installed system later), then start the installer.
 #   curl -fsSL @BASE@/install.sh | sh
 # The command-line installer instead (no screen, scripts):
 #   curl -fsSL @BASE@/install.sh | sh -s -- --cli
@@ -21,6 +21,16 @@ trap 'rm -rf "$work"' EXIT
 
 say() { printf '%s\n' "$*"; }
 fetch() { curl -fL --progress-bar -o "$2" "$BASE/$1" || { say "Couldn't download $1."; exit 1; }; }
+# The launcher this release carries; an installed one as new or newer stays
+# (every distribution's installer shares it, as the installer itself does).
+LAUNCHER_VERSION=@LAUNCHER_VERSION@
+# Whether version $1 is at least $2 ("0.10.0" > "0.9.3").
+at_least() {
+    [ -n "$1" ] && awk -v a="$1" -v b="$2" 'BEGIN {
+        n = split(a, x, "."); m = split(b, y, "."); if (m > n) n = m
+        for (i = 1; i <= n; i++) { if (x[i] + 0 > y[i] + 0) exit 0; if (x[i] + 0 < y[i] + 0) exit 1 }
+        exit 0 }'
+}
 
 cli() {
     curl -fL --progress-bar -o "$work/install-cli.sh" "$CLI_SCRIPT" || { say "Couldn't download the command-line installer."; exit 1; }
@@ -44,6 +54,15 @@ Darwin)
     rm -rf "$HOME/Applications/Install @NAME@.app"
     ditto -x -k "$work/app.zip" "$HOME/Applications"
     say "Installed Install @NAME@ in ~/Applications."
+    have=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$HOME/Applications/Orchard.app/Contents/Info.plist" 2>/dev/null || true)
+    if at_least "$have" "$LAUNCHER_VERSION"; then
+        say "Orchard $have is in ~/Applications already."
+    else
+        fetch Orchard-macOS.zip "$work/launcher.zip"
+        rm -rf "$HOME/Applications/Orchard.app"
+        ditto -x -k "$work/launcher.zip" "$HOME/Applications"
+        say "Installed Orchard, the launcher, in ~/Applications."
+    fi
     open "$HOME/Applications/Install @NAME@.app"
     ;;
 Linux)
@@ -64,6 +83,25 @@ Linux)
     cp -R "$work/icons/hicolor" "$share/icons/"
     command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$share/applications" >/dev/null 2>&1 || true
     say "Installed $exe."
+    launcher="$bin/orchard-launcher"
+    version_file="$share/orchard/version"
+    have=$([ -x "$launcher" ] && cat "$version_file" 2>/dev/null || true)
+    if at_least "$have" "$LAUNCHER_VERSION"; then
+        say "Orchard $have is installed already."
+    else
+        fetch "Orchard-linux-$arch.tar.gz" "$work/launcher.tar.gz"
+        mkdir -p "$work/launcher"
+        tar -C "$work/launcher" -xzf "$work/launcher.tar.gz"
+        # Beside its place first: a running launcher keeps working.
+        install -m 755 "$work/launcher/orchard-launcher" "$bin/.orchard-launcher-$$"
+        mv -f "$bin/.orchard-launcher-$$" "$launcher"
+        sed "s|^Exec=.*|Exec=$launcher|" "$work/launcher/applications/orchard.desktop" > "$share/applications/orchard.desktop"
+        cp -R "$work/launcher/icons/hicolor" "$share/icons/"
+        mkdir -p "$share/orchard"
+        printf '%s\n' "$LAUNCHER_VERSION" > "$version_file"
+        say "Installed Orchard, the launcher, as $launcher."
+        command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$share/applications" >/dev/null 2>&1 || true
+    fi
     # What the installer needs from the system: the window's libraries (an
     # Omarchy desktop has them) and usbmuxd (the iPad's connection while splitting).
     need=""

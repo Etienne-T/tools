@@ -29,6 +29,10 @@ and fails if it is missing or empty.
 
 ### Installer and launcher
 
+- A distribution's `install.sh` now also puts Orchard, the launcher, on the
+  computer, next to the installer, so it is there before any install (and
+  for systems installed with the command line). A launcher already there
+  that is as new or newer stays.
 - The installer's account screen shows the lock screen PIN fields only when
   the system being installed uses a PIN. Without one, the password alone
   finishes the screen.
