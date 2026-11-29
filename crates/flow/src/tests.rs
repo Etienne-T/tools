@@ -513,6 +513,27 @@ fn a_round_that_begins_in_the_install_system_waits_for_the_users_restart() {
 
 // ---- The round into pwned DFU mode ----
 
+/// The start of the install system ends with the device back in iOS (the
+/// loader took over and restarted it): that is a start that didn't work,
+/// not a wait.
+#[test]
+fn a_device_back_in_ios_while_the_install_system_starts_is_a_failed_start() {
+    let app = App::Installer;
+    // One the installer starts itself: the DFU round again, with why.
+    let ipad = on(ipad6(), "17.7");
+    let waiting = State::CreateAccount { device: ipad.clone(), account: Account::default(), env: None, erase_approved: false, slow: false };
+    let (flow, e) = step(app, Flow { state: waiting, ..Flow::new() }, seen(ipad.clone(), UsbMode::Normal));
+    assert!(matches!(flow.state, State::DfuAgain { why: Again::Retry, .. }), "{:?}", flow.state);
+    assert_eq!(e.last(), Some(&Effect::EnterRecovery(ipad.id.clone())));
+    assert_eq!(flow.start_problem.as_deref(), Some("it restarted normally instead"));
+    // One only a board gets into: pwned DFU mode again, the try counted.
+    let phone = on(xr(), "18.3.2");
+    let waiting = State::CreateAccount { device: phone.clone(), account: Account::default(), env: None, erase_approved: false, slow: false };
+    let (flow, e) = step(app, Flow { state: waiting, ..Flow::new() }, seen(phone.clone(), UsbMode::Normal));
+    assert!(matches!(flow.state, State::WaitPwned { failed: 1, .. }), "{:?}", flow.state);
+    assert_eq!(e.last(), Some(&Effect::EnterRecovery(phone.id)));
+}
+
 #[test]
 fn a_device_only_a_board_gets_into_waits_for_pwned_dfu_however_often() {
     let app = App::Installer;

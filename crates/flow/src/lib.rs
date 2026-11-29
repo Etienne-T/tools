@@ -918,6 +918,16 @@ fn step_inner(app: App, mut flow: Flow, event: Event) -> (Flow, Vec<Effect>) {
             return step(app, flow, Event::InstallFinished { ok: false });
         }
         Event::AccountNeeded if matches!(flow.state, State::Found { mode: UsbMode::Install, .. }) => flow.resuming = true,
+        // The device runs iOS again while its start was under way: the
+        // start didn't work, whatever the tool said last (a loader that
+        // took over and then restarted the device says nothing).
+        Event::Attached { ref device, mode: UsbMode::Normal }
+            if matches!(&flow.state, State::CreateAccount { device: d, env: None, .. } if d.id == device.id)
+                || (app == App::Launcher && matches!(&flow.state, State::Launching { device: d } if d.id == device.id)) =>
+        {
+            flow.at = Some((device.id.clone(), UsbMode::Normal));
+            return step(app, flow, Event::ChainFailed("it restarted normally instead".into()));
+        }
         // A start that didn't work: its reason shows on DFU mode again (both
         // apps; the launcher's start runs from Launching until m1n1 took the entry).
         Event::ChainFailed(ref reason)
@@ -1702,7 +1712,9 @@ fn to_dfu(device: Device, why: Again, at: Option<UsbMode>) -> (State, Vec<Effect
             Some(UsbMode::Normal) => vec![Effect::EnterRecovery(device.id.clone())],
             _ => Vec::new(),
         };
-        return (State::WaitPwned { device, why, failed: 0, left: at != Some(UsbMode::Normal) }, effects);
+        // Back in iOS after a start that didn't work: that try counts.
+        let failed = u32::from(matches!(why, Again::Retry | Again::RetryPrepare) && at == Some(UsbMode::Normal));
+        return (State::WaitPwned { device, why, failed, left: at != Some(UsbMode::Normal) }, effects);
     }
     let id = device.id.clone();
     let effects = match at {
