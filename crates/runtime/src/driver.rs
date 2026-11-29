@@ -15,8 +15,11 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 /// How long a device in normal mode may go unanswered after it is plugged
-/// in before it counts as not responding.
-const UNRESPONSIVE_AFTER: Duration = Duration::from_secs(10);
+/// in before it counts as not responding: ORCHARD_UNRESPONSIVE_SECONDS, else 10.
+fn unresponsive_after() -> Duration {
+    let seconds = std::env::var("ORCHARD_UNRESPONSIVE_SECONDS").ok().and_then(|s| s.trim().parse::<f64>().ok()).filter(|s| s.is_finite() && *s >= 0.);
+    Duration::from_secs_f64(seconds.unwrap_or(10.).min(600.))
+}
 
 /// How the installer runs.
 #[derive(Debug, Clone)]
@@ -459,6 +462,7 @@ impl<O: Observer> Driver<O> {
         let (asked_tx, asked_rx) = mpsc::channel::<(String, std::result::Result<crate::lockdown::Answers, String>)>();
         let mut asking = std::collections::BTreeSet::new();
         let mut unresponsive = false;
+        let unresponsive_after = unresponsive_after();
         // Since when each device in normal mode has been plugged in, and
         // which of them failed to answer: a device that was just plugged in
         // fails the first questions while usbmuxd and iPadOS set up, which
@@ -539,7 +543,7 @@ impl<O: Observer> Driver<O> {
                         // An iPad running iPadOS that was asked, never answered,
                         // and has been plugged in for longer than it takes to answer.
                         let silent = plugged.iter().any(|u| {
-                            !watcher.knows(u) && failed.contains(u) && plugged_since.get(u).is_some_and(|t| t.elapsed() >= UNRESPONSIVE_AFTER)
+                            !watcher.knows(u) && failed.contains(u) && plugged_since.get(u).is_some_and(|t| t.elapsed() >= unresponsive_after)
                         });
                         if silent != unresponsive {
                             unresponsive = silent;

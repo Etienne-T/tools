@@ -35,8 +35,8 @@ and fails if it is missing or empty.
   that is as new or newer stays.
 - A device just plugged in no longer shows "connected but isn't responding"
   while it is still getting ready: the warning waits until it has gone
-  unanswered for 10 seconds. The command line's `orchard install` waits the
-  same.
+  unanswered for 10 seconds (`ORCHARD_UNRESPONSIVE_SECONDS` changes it). The
+  command line's `orchard install` waits the same.
 - The installer's account screen shows the lock screen PIN fields only when
   the system being installed uses a PIN. Without one, the password alone
   finishes the screen.
