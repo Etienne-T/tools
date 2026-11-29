@@ -13,6 +13,9 @@
 //!   root's by default).
 //! - `ORCHARD_BUSY_CPU=1`: as `--busy-cpu` (busy.rs), for computers where
 //!   checkm8 only succeeds under load.
+//! - `ORCHARD_GASTER_RECONNECT_SECONDS`: how long the ibss route waits for
+//!   the device to connect again after gaster and its USB reset (30 when
+//!   unset).
 use std::time::Duration;
 
 fn var(name: &str) -> Option<String> {
@@ -58,6 +61,14 @@ pub fn port_reset() -> Option<Duration> {
         return chosen.port_reset;
     }
     var("ORCHARD_PORT_RESET_SECONDS")?.parse::<f64>().ok().filter(|s| *s >= 0.0).map(Duration::from_secs_f64)
+}
+
+/// How long the ibss route waits for the device after gaster.
+pub fn gaster_reconnect() -> Duration {
+    var("ORCHARD_GASTER_RECONNECT_SECONDS")
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|s| s.is_finite() && *s >= 0.0)
+        .map_or(Duration::from_secs(30), Duration::from_secs_f64)
 }
 
 /// The palera1n to run on this computer: the 3.0 beta, or v2.4 with
@@ -128,7 +139,7 @@ pub fn stay_awake() -> Option<Awake> {
 
 /// One line per switch that is set (and understood), for the log.
 pub fn log_active() {
-    for name in ["ORCHARD_PORT_RESET_SECONDS", "ORCHARD_PALERA1N_BETA", "ORCHARD_BOOT", "ORCHARD_KEEP_AWAKE", "ORCHARD_BUSY_CPU"] {
+    for name in ["ORCHARD_PORT_RESET_SECONDS", "ORCHARD_PALERA1N_BETA", "ORCHARD_BOOT", "ORCHARD_KEEP_AWAKE", "ORCHARD_BUSY_CPU", "ORCHARD_GASTER_RECONNECT_SECONDS"] {
         if let Some(value) = var(name) {
             let understood = match name {
                 "ORCHARD_PORT_RESET_SECONDS" => port_reset().is_some(),
