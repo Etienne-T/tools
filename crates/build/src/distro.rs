@@ -7,13 +7,16 @@
 //! ENTRY --version VERSION --output out/releases/VERSION [--platform NAME ...]
 //! ```
 //!
-//! with `ORCHARD_CHECKOUT` naming orchard's data and producers, `ORCHARD_TOOL`
-//! this tool and `ORCHARD_PYTHON` the Python for a `.py` entry. The entry
-//! builds what is missing and writes a release directory with the
-//! `index.toml` that pins it. The index and every file it pins are then
+//! with `ORCHARD_CHECKOUT` naming orchard's data and producers and
+//! `ORCHARD_PYTHON` the Python for a `.py` entry, and `--inputs FILE`: the
+//! orchard parts the release declares (`inputs` in its `orchard.toml`),
+//! got here first (from the cache, built, or a nightly's) and handed over
+//! as one inputs document. The entry never calls this tool. It writes a
+//! release directory with the `index.toml` that pins it. The index and every file it pins are then
 //! checked, and the build is recorded in `out/releases/latest.json`. The
 //! distribution owns how its image is made; orchard owns the release format.
 use crate::explain::quote;
+use crate::inputs;
 use crate::project::{Platforms, Release};
 use crate::{invalid, read_text, write_text, Build};
 use orchard_cache::component::digest;
@@ -104,6 +107,23 @@ pub fn build(build: &Build, root: &Path, distro: &Release, request: &Request) ->
     }
     let releases = output.parent().expect("inside out/releases");
     std::fs::create_dir_all(releases).context(releases.display())?;
+    // The parts the release takes, for the platforms it builds: got here,
+    // handed to the entry.
+    if let Some(tree) = &request.kernel_tree {
+        build.say(format!("Kernel from the tree {}", tree.display()));
+    }
+    let wanted = inputs::Request {
+        platforms: match &request.platforms {
+            Some(Platforms::Named(names)) => names.clone(),
+            Some(Platforms::All) | None => Vec::new(),
+        },
+        kernel_tree: request.kernel_tree.clone(),
+        parts: Some(distro.inputs.clone()),
+        ..Default::default()
+    };
+    let document = inputs::resolve(build, &wanted)?;
+    let handed = releases.join(format!("{version}.inputs.json"));
+    write_text(&handed, &crate::json::pretty(&document))?;
     let entry = &distro.build;
     let mut argv: Vec<String> = Vec::new();
     if entry.extension().is_some_and(|e| e == "py") {
@@ -116,6 +136,7 @@ pub fn build(build: &Build, root: &Path, distro: &Release, request: &Request) ->
         "--output".into(),
     ]);
     argv.push(output.to_string_lossy().into_owned());
+    argv.extend(["--inputs".into(), handed.to_string_lossy().into_owned()]);
     match (&request.platforms, distro.selects_platform) {
         (Some(_), false) => {
             return Err(invalid(format!(
@@ -137,7 +158,6 @@ pub fn build(build: &Build, root: &Path, distro: &Release, request: &Request) ->
         (None, false) => {}
     }
     build.say(format!("+ {}", argv.join(" ")));
-    let tool = std::env::current_exe().context("this program")?;
     let mut command = std::process::Command::new(&argv[0]);
     command
         .args(&argv[1..])
@@ -146,20 +166,11 @@ pub fn build(build: &Build, root: &Path, distro: &Release, request: &Request) ->
         .env("ORCHARD_PYTHON", &build.python)
         .env("ORCHARD_CHECKOUT", &build.root)
         .env("ORCHARD_CACHE_DIR", build.cache.root())
-        // The entry's own `inputs` works with this build's cache and data.
-        .env("ORCHARD_CACHE", build.cache.root())
         .env_remove("ORCHARD_DATA")
-        .env("ORCHARD_TOOL", &tool);
+        .env_remove("ORCHARD_TOOL")
+        .env_remove("ORCHARD_CACHE")
+        .env_remove("ORCHARD_KERNEL_TREE");
     let mut shown = String::new();
-    if let Some(tree) = &request.kernel_tree {
-        // The inputs command, which the entry runs, builds the kernels from this tree.
-        command.env("ORCHARD_KERNEL_TREE", tree);
-        build.say(format!("Kernel from the tree {}", tree.display()));
-        shown.push_str(&format!(
-            "ORCHARD_KERNEL_TREE={} ",
-            quote(&tree.to_string_lossy())
-        ));
-    }
     if let Some(packages) = &request.packages {
         // The entry builds its image's [orchard] packages from this checkout.
         command.env("ORCHARD_PACKAGES", packages);
@@ -180,14 +191,13 @@ pub fn build(build: &Build, root: &Path, distro: &Release, request: &Request) ->
         &commands,
         &format!(
             "#!/bin/sh\n# What orchard build ran for this release (--explain prints it); the build script\n\
-             # runs orchard's producers itself, from the data ORCHARD_CHECKOUT names; how each component was\n\
-             # got (built, reused, or downloaded from a nightly) is in the inputs document, under \"produced\".\n\
-             set -eu\ncd {}\nunset ORCHARD_DATA\nPATH={}:$PATH\nexport PATH\n{shown}ORCHARD_CACHE={} ORCHARD_CHECKOUT={} ORCHARD_TOOL={} {}\n",
+             # runs orchard's producers itself, from the data ORCHARD_CHECKOUT names, with the parts in the\n\
+             # inputs document (--inputs); how each was got (built, reused, or downloaded from a nightly) is\n\
+             # in it, under \"produced\".\n\
+             set -eu\ncd {}\nunset ORCHARD_DATA\nPATH={}:$PATH\nexport PATH\n{shown}ORCHARD_CHECKOUT={} {}\n",
             quote(&root.to_string_lossy()),
             quote(&build.python.parent().unwrap_or(Path::new("/")).to_string_lossy()),
-            quote(&build.cache.root().to_string_lossy()),
             quote(&build.root.to_string_lossy()),
-            quote(&tool.to_string_lossy()),
             words.join(" ")
         ),
     )?;
@@ -482,7 +492,8 @@ def pin(name, data):
 manifest = 'schema = 2\nkind = "orchard.install"\ndistro = "NAME"\nversion = "%s"\nroot = %s\n' % (version, pin('root', b'r'))
 (out / 'index.toml').write_text('schema = 2\nkind = "orchard.index"\ndistro = "NAME"\nrelease = %s\n'
                                 % pin('release.toml', manifest.encode()))
-given = [os.environ['ORCHARD_CHECKOUT'], os.environ['ORCHARD_TOOL'], os.environ.get('ORCHARD_KERNEL_TREE', '-'), ' '.join(args[4:]),
+handed = args[args.index('--inputs') + 1]
+given = [os.environ['ORCHARD_CHECKOUT'], handed, os.environ.get('ORCHARD_TOOL', '-'), ' '.join(args[6:]),
          shutil.which('python3')]
 (out / 'given').write_text('\n'.join(given))
 "#;
@@ -503,10 +514,11 @@ given = [os.environ['ORCHARD_CHECKOUT'], os.environ['ORCHARD_TOOL'], os.environ.
             name: name.to_owned(),
             build: root.join("build.py"),
             selects_platform,
+            inputs: Vec::new(),
         };
         let request = Request {
             version: Some("1.0".into()),
-            platforms: Some(Platforms::Named(vec!["small".into(), "wide".into()])),
+            platforms: Some(Platforms::Named(vec!["wide".into()])),
             kernel_tree: Some(PathBuf::from("/trees/linux")),
             packages: None,
         };
@@ -516,10 +528,13 @@ given = [os.environ['ORCHARD_CHECKOUT'], os.environ['ORCHARD_TOOL'], os.environ.
         let given = std::fs::read_to_string(root.join("out/releases/1.0/given")).unwrap();
         let given: Vec<&str> = given.lines().collect();
         assert_eq!(given[0], build.root.to_string_lossy());
-        assert!(Path::new(given[1]).is_file());
+        // The parts it declares (none here) come as a document; the tool is not named.
+        let handed: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(given[1]).unwrap()).unwrap();
+        assert_eq!(handed["platforms"].as_object().unwrap().keys().collect::<Vec<_>>(), ["wide"]);
+        assert_eq!(handed["shared"], json!({}));
         assert_eq!(
             &given[2..],
-            ["/trees/linux", "--platform small --platform wide", given[4]]
+            ["-", "--platform wide", given[4]]
         );
         // The scripts' python3 is the producers', where it comes with one.
         let python3 = build.python.with_file_name("python3");
@@ -528,7 +543,7 @@ given = [os.environ['ORCHARD_CHECKOUT'], os.environ['ORCHARD_TOOL'], os.environ.
         }
         let commands = std::fs::read_to_string(&built.commands).unwrap();
         assert!(
-            commands.contains("ORCHARD_KERNEL_TREE=/trees/linux ORCHARD_CACHE="),
+            commands.contains("--inputs") && !commands.contains("ORCHARD_TOOL"),
             "{commands}"
         );
 

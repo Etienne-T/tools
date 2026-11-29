@@ -13,6 +13,7 @@
 //! [release]
 //! build = "tools/build.py"        # relative to this file
 //! selects-platform = true         # the script takes --platform
+//! inputs = ["kernel", "m1n1", "pongo", "tools"]  # orchard's parts it takes, as --inputs FILE
 //! ```
 use crate::platform::{boards_by_platform, descriptor};
 use crate::{invalid, plain_name, read_text};
@@ -59,7 +60,14 @@ pub struct Release {
     pub build: PathBuf,
     /// Whether the entry takes `--platform`.
     pub selects_platform: bool,
+    /// The orchard parts the release takes (`inputs`), which the entry is
+    /// handed as `--inputs FILE`: names from [`PARTS`].
+    pub inputs: Vec<String>,
 }
+
+/// The orchard parts a release may declare, as orchard's distribution
+/// contract names them.
+pub const PARTS: [&str; 6] = ["kernel", "m1n1", "m1n1-armv7", "pongo", "cascadia", "tools"];
 
 fn load(path: &Path) -> Result<toml::Table> {
     toml::from_str(&read_text(path)?)
@@ -145,7 +153,7 @@ pub fn read(directory: &Path) -> Result<Project> {
             firmware: flag("firmware", defaults.firmware)?,
         }));
     }
-    unknown(&path, table, &["build", "selects-platform"])?;
+    unknown(&path, table, &["build", "selects-platform", "inputs"])?;
     let selects_platform = match table.get("selects-platform") {
         None => false,
         Some(value) => value.as_bool().ok_or_else(|| {
@@ -194,10 +202,26 @@ pub fn read(directory: &Path) -> Result<Project> {
             path.display()
         )));
     }
+    let declared = || {
+        invalid(format!("{}: inputs lists the orchard parts the release takes", path.display())).hint(format!(
+            "e.g. inputs = [\"kernel\", \"m1n1\", \"pongo\", \"tools\"]; the parts are {}",
+            PARTS.join(", ")
+        ))
+    };
+    let inputs: Vec<String> = match table.get("inputs") {
+        None => return Err(declared()),
+        Some(value) => value
+            .as_array()
+            .ok_or_else(declared)?
+            .iter()
+            .map(|v| v.as_str().filter(|s| PARTS.contains(s)).map(str::to_owned).ok_or_else(declared))
+            .collect::<Result<_>>()?,
+    };
     Ok(Project::Release(Release {
         name: name.to_owned(),
         build: entry,
         selects_platform,
+        inputs,
     }))
 }
 
@@ -597,18 +621,30 @@ mod tests {
             let error = read(dir.path()).unwrap_err();
             assert!(error.message.contains(problem), "{text}: {error}");
         }
+        // The parts it takes are declared, from orchard's names.
+        for (text, problem) in [
+            ("name = \"x\"\n[release]\nbuild = \"build.py\"\n", "inputs lists the orchard parts"),
+            ("name = \"x\"\n[release]\nbuild = \"build.py\"\ninputs = [\"kernel\", \"grub\"]\n", "inputs lists"),
+            ("name = \"x\"\n[release]\nbuild = \"build.py\"\ninputs = \"kernel\"\n", "inputs lists"),
+        ] {
+            let dir = project(text);
+            std::fs::write(dir.path().join("build.py"), "").unwrap();
+            let error = read(dir.path()).unwrap_err();
+            assert!(error.message.contains(problem), "{text}: {error}");
+        }
     }
 
     #[test]
     fn a_release_is_found_from_inside_its_checkout() {
         let dir = project(
-            "name = \"distro\"\n[release]\nbuild = \"build.py\"\nselects-platform = true\n",
+            "name = \"distro\"\n[release]\nbuild = \"build.py\"\nselects-platform = true\ninputs = [\"kernel\", \"m1n1-armv7\"]\n",
         );
         std::fs::write(dir.path().join("build.py"), "").unwrap();
         std::fs::create_dir_all(dir.path().join("a/b")).unwrap();
         let (root, release) = find_release(&dir.path().join("a/b")).unwrap().unwrap();
         assert_eq!(root, dir.path());
         assert!(release.selects_platform && release.name == "distro");
+        assert_eq!(release.inputs, ["kernel", "m1n1-armv7"]);
         // A payload nearer than the release is the project.
         std::fs::write(dir.path().join("a").join(NAME), "name = \"p\"\n").unwrap();
         assert_eq!(find_release(&dir.path().join("a/b")).unwrap(), None);

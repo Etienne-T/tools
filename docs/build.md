@@ -76,18 +76,35 @@ or a board's Cascadia loader), `--pongo FILE`.
 In a checkout with `[release]`, `build` runs the distribution's own script:
 
 ```
-BUILD --version VERSION --output out/releases/VERSION [--platform P …]
+BUILD --version VERSION --output out/releases/VERSION --inputs FILE [--platform P …]
 ```
 
-with `ORCHARD_CHECKOUT` (the orchard data), `ORCHARD_TOOL` (this orchard),
-`ORCHARD_PYTHON`, `ORCHARD_CACHE`, and, when given, `ORCHARD_KERNEL_TREE`
-and `ORCHARD_PACKAGES`. `--version` names the release (default
+with `ORCHARD_CHECKOUT` (the orchard data), `ORCHARD_PYTHON`, and, when
+given, `ORCHARD_PACKAGES`. `--version` names the release (default
 `dev-DATE-TIME`); `--platform` is passed on when the script selects
-platforms. Afterwards the release's index and manifest are checked against
+platforms.
+
+`--inputs FILE` hands over the orchard parts the release takes, which its
+`orchard.toml` declares:
+
+```toml
+[release]
+build = "tools/build.py"
+inputs = ["kernel", "m1n1", "pongo", "tools"]
+```
+
+The parts are `kernel`, `m1n1`, `m1n1-armv7` (m1n1's 32-bit build),
+`pongo`, `cascadia` (the 32-bit boards' loaders) and `tools`; `build` gets
+those that apply to the platforms built (from the cache, built, or the
+nightly's; `--kernel DIR` builds the kernels from a tree) and writes them
+as one document, `out/releases/VERSION.inputs.json`, in the form `orchard
+inputs` writes (below). The script never runs this tool: run by itself,
+it takes the same document from orchard's `orchard.inputs` with every
+part given. Afterwards the release's index and manifest are checked against
 the files they pin, and `out/releases/latest.json` names it, which is what
 `orchard install` without a source installs.
 
-The script asks this tool for what the orchard repository supplies finished:
+The same document by hand, for a script run without `build`:
 
 ```sh
 orchard inputs --output FILE [--platform P …]
