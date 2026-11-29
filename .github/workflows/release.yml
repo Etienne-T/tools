@@ -74,6 +74,8 @@ jobs:
           rustup toolchain install 1.98.0 --profile minimal
           rustup target add x86_64-apple-darwin --toolchain 1.98.0
 
+      - uses: Swatinem/rust-cache@f13886b937689c021905a6b90929199931d60db1 # v2.8.1
+
       # orchard's board data: a test reads every board's firmware recipe, so a
       # step orchard gains and the installer lacks fails here, not at a tester.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -158,6 +160,8 @@ jobs:
             libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libvulkan-dev \
             libfontconfig-dev libfreetype-dev libasound2-dev libssl-dev
           rustup toolchain install 1.98.0 --profile minimal
+
+      - uses: Swatinem/rust-cache@f13886b937689c021905a6b90929199931d60db1 # v2.8.1
 
       # orchard's board data: a test reads every board's firmware recipe, so a
       # step orchard gains and the installer lacks fails here, not at a tester.
