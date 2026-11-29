@@ -11,9 +11,10 @@ and fails if it is missing or empty.
 
 ### Command line
 
-- After gaster, the ibss route waits up to 30 seconds for the device to
-  connect again (and again after its USB reset before the iBSS), as long as
-  Linux can take to address it, and says so once and again when it is back.
+- On Linux, the ibss route gets past gaster: the device no longer connects
+  and disconnects over and over after "Now you can boot untrusted images",
+  and the iBSS goes out. The route waits up to 30 seconds for the device to
+  connect again after gaster, says so once and again when it is back;
   `ORCHARD_GASTER_RECONNECT_SECONDS` sets the wait.
 
 ## [0.3.0] - 2026-11-29

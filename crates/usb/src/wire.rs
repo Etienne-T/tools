@@ -95,6 +95,10 @@ pub(crate) fn expect_mode(device: &Device, mode: Mode) -> Result<(), Fault> {
 pub(crate) struct Port {
     device: nusb::Device,
     bulk: Option<nusb::Endpoint<Bulk, Out>>,
+    /// Interface 0, held while the port is open. Linux wants the interface
+    /// claimed before requests addressed to it ("did not claim interface 0
+    /// before use"); the bulk endpoint comes from it.
+    _interface: Option<nusb::Interface>,
 }
 
 impl Port {
@@ -116,16 +120,18 @@ impl Port {
             })?;
         let opened = info.open().wait()?;
         opened.set_configuration(1).wait()?;
-        let bulk = match bulk_out {
-            Some(address) => {
-                let interface = opened.detach_and_claim_interface(0).wait()?;
-                Some(interface.endpoint::<Bulk, Out>(address)?)
-            }
-            None => None,
+        let interface = match bulk_out.is_some() || cfg!(target_os = "linux") {
+            true => Some(opened.detach_and_claim_interface(0).wait()?),
+            false => None,
+        };
+        let bulk = match (bulk_out, &interface) {
+            (Some(address), Some(interface)) => Some(interface.endpoint::<Bulk, Out>(address)?),
+            _ => None,
         };
         Ok(Port {
             device: opened,
             bulk,
+            _interface: interface,
         })
     }
 }

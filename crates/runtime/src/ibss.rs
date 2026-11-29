@@ -125,12 +125,7 @@ pub fn start(executor: &Executor, session: &mut Session<Host>, board: &str, keys
     let images = firmware.finish(&store)?;
     let restore = pack::restore(&chip, &images, &m1n1, &stub)?;
 
-    let mut dfu = idle_after_gaster(session, &mut say)?;
-    dfu.reset().map_err(usb::error)?;
-    drop(dfu);
-    if session.wait_for(Mode::Dfu, crate::flags::gaster_reconnect())?.identity.pwned.as_deref() != Some("gaster") {
-        return Err(fail("the boot ROM lost gaster's mark after its reset"));
-    }
+    fresh_dfu_after_gaster(session, &mut say)?;
 
     say("Sending the patched iBSS");
     let mut dfu = session.dfu()?;
@@ -153,12 +148,15 @@ pub fn start(executor: &Executor, session: &mut Session<Host>, board: &str, keys
     restore_kernel(session, &restore, &mut say)
 }
 
-/// gaster leaves the boot ROM mid-transfer: back to idle before an upload.
-/// The boot ROM connects again after gaster's last request. On Linux the
-/// host can fail to address it for over ten seconds, listing connections
-/// that go away again, so the device is opened again from each new
-/// connection for up to thirty seconds (ORCHARD_GASTER_RECONNECT_SECONDS).
-fn idle_after_gaster(session: &mut Session<Host>, say: &mut dyn FnMut(&str)) -> Result<Box<dyn orchard_device::host::DfuMode>> {
+/// gaster leaves the boot ROM mid-transfer; the iBSS needs a fresh DFU
+/// session. CLRSTATUS ends the old one: on macOS it is answered and a USB
+/// reset starts the new session; on Linux the boot ROM leaves USB before the
+/// answer, which shows as a disconnect, and comes back by itself in a new,
+/// idle session (gaster's mark stays). Sending CLRSTATUS to that new session
+/// would start it over again, so it is sent once. The boot ROM can also take
+/// several connections before the host addresses it, so opening it is
+/// retried for up to thirty seconds (ORCHARD_GASTER_RECONNECT_SECONDS).
+fn fresh_dfu_after_gaster(session: &mut Session<Host>, say: &mut dyn FnMut(&str)) -> Result<()> {
     let start = Instant::now();
     let deadline = start + crate::flags::gaster_reconnect();
     let mut waited = false;
@@ -166,12 +164,13 @@ fn idle_after_gaster(session: &mut Session<Host>, say: &mut dyn FnMut(&str)) -> 
         let error = match session.dfu() {
             Ok(mut dfu) => match dfu.clear_status(session.timeout(Duration::from_secs(10))?) {
                 Ok(()) => {
-                    if waited {
-                        say(&format!("The boot ROM is back after {:.1} s", start.elapsed().as_secs_f64()));
-                    }
-                    return Ok(dfu);
+                    dfu.reset().map_err(usb::error)?;
+                    break;
                 }
-                Err(e) if e.kind == orchard_usb::Kind::Disconnected => usb::error(e),
+                Err(e) if e.kind == orchard_usb::Kind::Disconnected => {
+                    say("The boot ROM started a new DFU session");
+                    break;
+                }
                 Err(e) => return Err(usb::error(e)),
             },
             Err(e) => e,
@@ -184,12 +183,25 @@ fn idle_after_gaster(session: &mut Session<Host>, say: &mut dyn FnMut(&str)) -> 
             waited = true;
         }
         std::thread::sleep(Duration::from_millis(250));
-        let left = deadline.saturating_duration_since(Instant::now());
-        session.wait_for(Mode::Dfu, left)?;
-        if session.device().identity.pwned.as_deref() != Some("gaster") {
-            return Err(fail("the boot ROM lost gaster's mark while it connected again"));
-        }
+        wait_marked(session, deadline, "while it connected again")?;
     }
+    // The old connection is gone at once; the new one follows within a
+    // fraction of a second, given the same wait again.
+    std::thread::sleep(Duration::from_millis(250));
+    wait_marked(session, Instant::now() + crate::flags::gaster_reconnect(), "after its new DFU session")?;
+    if waited {
+        say(&format!("The boot ROM is back after {:.1} s", start.elapsed().as_secs_f64()));
+    }
+    Ok(())
+}
+
+/// Waits until `deadline` for the boot ROM in DFU mode, with gaster's mark.
+fn wait_marked(session: &mut Session<Host>, deadline: Instant, when: &str) -> Result<()> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if session.wait_for(Mode::Dfu, left)?.identity.pwned.as_deref() != Some("gaster") {
+        return Err(fail(format!("the boot ROM lost gaster's mark {when}")));
+    }
+    Ok(())
 }
 
 /// The patched iBoot shows up in recovery mode and takes the device tree,

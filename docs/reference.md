@@ -134,7 +134,7 @@ to the run's log.
 | `ORCHARD_PORT_RESET_SECONDS=N` | seconds after the exploit before the USB port is reset (Linux, 10 by default); 0: no reset |
 | `ORCHARD_BUSY_CPU=1` | as `--busy-cpu` ([install.md](install.md#when-the-exploit-never-gets-in)) |
 | `ORCHARD_KEEP_AWAKE=1` | keeps the CPU out of deep sleep while the exploit runs (Linux) |
-| `ORCHARD_GASTER_RECONNECT_SECONDS=N` | how long the ibss route waits for the device to connect again after gaster and after its USB reset (30) |
+| `ORCHARD_GASTER_RECONNECT_SECONDS=N` | how long the ibss route waits for the device to connect again after gaster, and again for its new DFU session (30) |
 | `ORCHARD_GASTER_USB_TIMEOUT=MS`, `ORCHARD_GASTER_ABORT_MIN=MS`, `ORCHARD_GASTER_ABORT_MAX=MS` | gaster's timing on the ibss route, for a computer where it does not get in: a request's timeout (5), and the least and the most an attempt waits before its abort (0, and the request's timeout; on Linux the most is 0 unless set). The run log's `SETUP` lines show how the attempts went |
 
 ### build and inputs
