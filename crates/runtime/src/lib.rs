@@ -142,8 +142,10 @@ pub fn layout(product: &str) -> (Model, Sequence) {
     };
     if let Some(g) = generation("iPhone") {
         return match (g, product) {
-            (_, "iPhone10,3" | "iPhone10,6") => (Model::IphoneNoHome, Sequence::VolumeSequence),
-            (10.., _) => (Model::IphoneHome, Sequence::VolumeSequence),
+            // iPhone SE (2nd and 3rd generation): the last with a Home button.
+            (_, "iPhone12,8" | "iPhone14,6") => (Model::IphoneHome, Sequence::VolumeSequence),
+            (_, "iPhone10,3" | "iPhone10,6") | (11.., _) => (Model::IphoneNoHome, Sequence::VolumeSequence),
+            (10, _) => (Model::IphoneHome, Sequence::VolumeSequence),
             (9, _) => (Model::IphoneHome, Sequence::VolumeDownSide),
             _ => (Model::IphoneHome, Sequence::HomePower),
         };
@@ -564,6 +566,8 @@ mod tests {
         assert_eq!(layout("iPhone9,3"), (Model::IphoneHome, Sequence::VolumeDownSide));
         assert_eq!(layout("iPhone10,4"), (Model::IphoneHome, Sequence::VolumeSequence));
         assert_eq!(layout("iPhone10,6"), (Model::IphoneNoHome, Sequence::VolumeSequence));
+        assert_eq!(layout("iPhone11,8"), (Model::IphoneNoHome, Sequence::VolumeSequence));
+        assert_eq!(layout("iPhone12,8"), (Model::IphoneHome, Sequence::VolumeSequence));
     }
 
     #[test]

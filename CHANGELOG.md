@@ -39,6 +39,12 @@ and fails if it is missing or empty.
 
 ### Installer and launcher
 
+- Installing the helper app shows Details with each step. A locked device
+  is said in plain words instead of Xcode's output. The signing profile of
+  an earlier run is used again while it lasts, so a second try starts at
+  once. An iPhone XR and later running iOS is found, drawn without a Home
+  button, and takes the helper app (its identifier in the form Xcode asks
+  for).
 - The helper app on the device: its Storage access page is as designed
   (icons, the steps in one line with their arrows, the amber note about
   reopening the app). With Resize APFS on the same device, a screen restart

@@ -404,9 +404,7 @@ fn provision(work: &Path, team: &str, udid: &str, bundle: &str) -> Result<(PathB
         Duration::from_secs(900),
     )?;
     if built.code != Some(0) {
-        let text = String::from_utf8_lossy(&built.stdout);
-        let last: Vec<&str> = text.trim().lines().rev().take(8).collect();
-        return Err(fail(format!("Xcode could not make a signing profile for the device:\n{}", last.into_iter().rev().collect::<Vec<_>>().join("\n"))));
+        return Err(fail(provision_failure(&format!("{}\n{}", String::from_utf8_lossy(&built.stdout), built.stderr))));
     }
     let app = derived.join(format!("Build/Products/Debug-iphoneos/{STUB}.app"));
     let profile = app.join("embedded.mobileprovision");
@@ -434,6 +432,54 @@ fn provision(work: &Path, team: &str, udid: &str, bundle: &str) -> Result<(PathB
         [one] => Ok((profile, entitlements, (*one).to_owned())),
         other => Err(fail(format!("expected one valid signing certificate named \"{authority}\", found {}", other.len()))),
     }
+}
+
+/// How long a kept profile is taken: a free Apple ID's lasts 7 days.
+const PROFILE_KEPT: Duration = Duration::from_secs(5 * 24 * 3600);
+
+/// The profile, entitlements and identity an earlier run kept in `kept`,
+/// while they are fresh and the certificate is still in the keychain.
+fn kept_profile(kept: &Path, work: &Path) -> Option<(PathBuf, Vec<u8>, String)> {
+    let profile = kept.join("embedded.mobileprovision");
+    let age = std::fs::metadata(&profile).ok()?.modified().ok()?.elapsed().ok()?;
+    if age > PROFILE_KEPT {
+        return None;
+    }
+    let entitlements = std::fs::read(kept.join("entitlements.plist")).ok()?;
+    let sha1 = std::fs::read_to_string(kept.join("identity")).ok()?.trim().to_owned();
+    let listing = run(Command::new("security").args(["find-identity", "-v", "-p", "codesigning"]), work, Duration::from_secs(60)).ok()?.stdout;
+    (sha1.len() == 40 && String::from_utf8_lossy(&listing).contains(&sha1)).then_some((profile, entitlements, sha1))
+}
+
+fn keep_profile(kept: &Path, (profile, entitlements, sha1): &(PathBuf, Vec<u8>, String)) {
+    let done = std::fs::create_dir_all(kept)
+        .and_then(|_| std::fs::copy(profile, kept.join("embedded.mobileprovision")).map(drop))
+        .and_then(|_| std::fs::write(kept.join("entitlements.plist"), entitlements))
+        .and_then(|_| std::fs::write(kept.join("identity"), sha1));
+    if done.is_err() {
+        let _ = std::fs::remove_dir_all(kept);
+    }
+}
+
+/// Why Xcode made no profile, from what xcodebuild said: a locked device in
+/// plain words, else xcodebuild's own errors (its last lines where it names
+/// none).
+fn provision_failure(said: &str) -> String {
+    if said.contains("needs to be unlocked") {
+        return "Your iPad is locked. Unlock it and keep it unlocked, then try again.".to_owned();
+    }
+    let errors: Vec<&str> = said.lines().map(str::trim).filter(|l| l.contains("error:")).collect();
+    let shown = match errors.is_empty() {
+        true => said.trim().lines().rev().take(8).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>(),
+        false => errors.into_iter().take(4).collect(),
+    };
+    format!("Xcode could not make a signing profile for the device:\n{}", shown.join("\n"))
+}
+
+/// A UDID as Apple's tools take it: the form with a hyphen (A12 and later)
+/// in capitals, which xcodebuild insists on; the older hash as it is.
+fn apple_form(udid: &str) -> String {
+    if udid.contains('-') { udid.to_ascii_uppercase() } else { udid.to_owned() }
 }
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -637,6 +683,7 @@ pub enum Signer {
 /// the pinned Dopamine, signs it and installs it on the device `udid`.
 /// `base` is the app's identifier, as [`RESIZE_APFS`]. `say` is told each step.
 pub fn install(executor: &Executor, access: &Access, signer: &Signer, udid: &str, base: &str, say: &dyn Fn(&str)) -> Result<()> {
+    let udid = &apple_form(udid);
     say("Fetching Dopamine");
     let receipt = Receipt { url: DOPAMINE.into(), bytes: DOPAMINE_BYTES, sha256: DOPAMINE_SHA256.into(), expanded_bytes: None };
     let ipa = std::fs::read(executor.download(&receipt)?)?;
@@ -651,10 +698,23 @@ pub fn install(executor: &Executor, access: &Access, signer: &Signer, udid: &str
             Signer::Xcode { team } => team,
         };
         let app = &prepared.app;
-        say("Making a signing profile with Xcode");
         // The profile is for one identifier: the one the app is signed under.
         let bundle = std::format!("{base}.{}", team.to_lowercase());
-        let (profile, entitlements, sha1) = provision(&work, team, udid, &bundle)?;
+        // Xcode makes one in seconds to a minute; the one of an earlier
+        // run is taken while it lasts and its certificate is still there.
+        let kept = executor.cache().join("companion").join("profiles").join(std::format!("{bundle}-{}", udid.to_ascii_lowercase()));
+        let (profile, entitlements, sha1) = match kept_profile(&kept, &work) {
+            Some(known) => {
+                say("Using the signing profile from last time");
+                known
+            }
+            None => {
+                say("Making a signing profile with Xcode");
+                let made = provision(&work, team, udid, &bundle)?;
+                keep_profile(&kept, &made);
+                made
+            }
+        };
         say("Signing");
         sign(app, &work, &bundle, &profile, &entitlements, &sha1)?;
         say("Installing on the device");
@@ -662,6 +722,8 @@ pub fn install(executor: &Executor, access: &Access, signer: &Signer, udid: &str
         match ran.code {
             Some(0) => Ok(()),
             _ => {
+                // A kept profile may be why: the next try makes a new one.
+                let _ = std::fs::remove_dir_all(&kept);
                 let text = std::format!("{}{}", ran.stderr, String::from_utf8_lossy(&ran.stdout));
                 Err(fail(std::format!("installing the app failed: {}", text.trim().chars().rev().take(800).collect::<String>().chars().rev().collect::<String>())))
             }
@@ -778,6 +840,16 @@ impl Drop for Login {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_locked_device_is_said_plainly_and_xcodes_errors_alone_otherwise() {
+        let locked = "Command line invocation:\n    xcodebuild -project x\n{ platform:iOS, error:iPhone needs to be unlocked to enable development services }";
+        assert_eq!(provision_failure(locked), "Your iPad is locked. Unlock it and keep it unlocked, then try again.");
+        let other = "Command line invocation:\n    xcodebuild\nxcodebuild: error: No Accounts: Add a new account in Accounts settings.\n";
+        assert_eq!(provision_failure(other), "Xcode could not make a signing profile for the device:\nxcodebuild: error: No Accounts: Add a new account in Accounts settings.");
+        assert_eq!(apple_form("00008020-001a2b3c4d5e6f7a"), "00008020-001A2B3C4D5E6F7A");
+        assert_eq!(apple_form("0123456789abcdef0123456789abcdef01234567"), "0123456789abcdef0123456789abcdef01234567");
+    }
 
     /// A 64-bit Mach-O with one segment whose one section starts at
     /// `first`, and room after its load commands.

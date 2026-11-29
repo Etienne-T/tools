@@ -768,6 +768,18 @@ pub fn start_stage(lines: &[String]) -> Option<&'static str> {
             "Checkmate · waiting for the iPad on USB"
         } else if l.contains("Setting up the exploit") || l.contains("setup stage") || l.contains("UaF race") || l.contains("checkm8") {
             "Setting up the exploit"
+        } else if l.contains("Fetching Dopamine") || l.contains("Fetching xtool") {
+            "Fetching the app"
+        } else if l.contains("Putting the app into it") {
+            "Preparing the helper app"
+        } else if l.contains("Using the signing profile") {
+            "Signing profile from last time"
+        } else if l.contains("signing profile") {
+            "Making a signing profile"
+        } else if l.starts_with("Signing") {
+            "Signing the helper app"
+        } else if l.contains("Installing on the device") {
+            "Installing on the iPad"
         } else if l.contains("DFU mode device") || l.contains("Waiting for DFU") {
             "Connecting to the iPad"
         } else {
@@ -1031,7 +1043,7 @@ fn step_inner(app: App, mut flow: Flow, event: Event) -> (Flow, Vec<Effect>) {
     }
     // The tool's attempts and log belong to the start under way, and stay
     // to be read on the account form once the install system is up.
-    if !booting_screen && !matches!(flow.state, State::CreateAccount { .. } | State::ConfirmErase { .. }) {
+    if !booting_screen && !matches!(flow.state, State::CreateAccount { .. } | State::ConfirmErase { .. } | State::HelperInstalling { .. }) {
         flow.start_attempt = 0;
         flow.start_log.clear();
     }

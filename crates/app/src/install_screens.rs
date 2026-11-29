@@ -672,12 +672,15 @@ fn wait_pwned(device: &orchard_flow::Device, failed: u32, cx: &mut Context<Insta
 }
 
 /// 7.6: the helper app is signed and installed.
-fn helper_installing() -> Div {
+fn helper_installing(installer: &mut Installer, cx: &mut Context<Installer>) -> Div {
     const STEPS: &[Step] = &[
         Step { parts: &[Part::Text("Leave it connected")], duration: None },
         Step { parts: &[Part::Text("Keep your iPad unlocked")], duration: None },
     ];
-    column().child(header("Installing the helper app", "This takes about a minute. This window moves on as soon as it's ready.", TITLE)).child(steps_natural(STEPS))
+    column()
+        .child(header("Installing the helper app", "This takes about a minute. This window moves on as soon as it's ready.", TITLE))
+        .child(steps_natural(STEPS))
+        .child(crate::details::details(installer, cx))
 }
 
 /// 7.1 to 7.5: the Apple sign-in and its code. `problem`: Apple's answer
@@ -750,7 +753,7 @@ pub fn why_sign_in_dialog(_installer: &Installer, focus: &gpui::FocusHandle, cx:
 fn helper_failed(reason: &str, cx: &mut Context<Installer>) -> Div {
     column()
         .child(header("The helper app couldn't be installed", orchard_flow::for_device("Your iPad and its data weren't touched."), RED))
-        .child(div().w_full().font_family(MONO).text_size(px(12.)).line_height(px(18.)).text_color(c(SUBTITLE)).child(reason.to_owned()))
+        .child(div().w_full().font_family(MONO).text_size(px(12.)).line_height(px(18.)).text_color(c(SUBTITLE)).child(orchard_flow::for_device(reason).to_owned()))
         .child(actions().child(primary("try-again", "Try again", 18., 9., Event::Retry, cx)))
 }
 
@@ -1216,7 +1219,7 @@ pub fn text_column(installer: &mut Installer, cx: &mut Context<Installer>) -> Op
         State::WaitingForIpados { slow, .. } => starting_ipad(installer, *slow, true, cx).into_any_element(),
         // The restart out of recovery mode has no log to show.
         State::Restarting { slow, .. } => starting_ipad(installer, *slow, false, cx).into_any_element(),
-        State::HelperInstalling { .. } => helper_installing().into_any_element(),
+        State::HelperInstalling { .. } => helper_installing(installer, cx).into_any_element(),
         State::HelperSignIn { problem, busy, .. } => helper_sign_in(installer, false, problem.as_deref(), *busy, cx).into_any_element(),
         State::HelperCode { problem, busy, .. } => helper_sign_in(installer, true, problem.as_deref(), *busy, cx).into_any_element(),
         State::HelperInstallFailed { reason, .. } => helper_failed(reason, cx).into_any_element(),

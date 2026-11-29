@@ -375,7 +375,14 @@ impl<O: Observer> Driver<O> {
                         if again {
                             crate::helper_app::forget(&executor, &udid);
                         }
-                        let _ = events.send(match crate::helper_app::install(&executor, &udid) {
+                        // Each step, for the Details beside the wait.
+                        let lines = std::sync::Mutex::new(Vec::new());
+                        let say = |step: &str| {
+                            let mut lines = lines.lock().expect("lines lock");
+                            lines.push(step.to_owned());
+                            let _ = events.send(Event::StartLog(lines.clone()));
+                        };
+                        let _ = events.send(match crate::helper_app::install(&executor, &udid, &say) {
                             crate::helper_app::Outcome::Installed { token } => {
                                 let _ = jobs.send(CompanionJob::Attach { udid, device, token });
                                 Event::HelperInstalled

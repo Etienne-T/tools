@@ -85,7 +85,8 @@ pub enum Outcome {
 
 /// Signs the helper app and installs it on the device `udid`: with the
 /// account Xcode is signed in to where that is one, else with xtool.
-pub fn install(executor: &Executor, udid: &str) -> Outcome {
+/// `say` is told each step, for the window's Details.
+pub fn install(executor: &Executor, udid: &str, say: &dyn Fn(&str)) -> Outcome {
     if let Some(token) = token(executor, udid) {
         return Outcome::Installed { token };
     }
@@ -102,7 +103,10 @@ pub fn install(executor: &Executor, udid: &str) -> Outcome {
     };
     let token = crate::overlay::Identity::random().token_hex();
     let installed = access(&token).and_then(|access| {
-        access_dopamine::install(executor, &access, &signer, udid, IDENTIFIER, &|step| eprintln!("{} helper app: {step}", crate::install::stamp()))
+        access_dopamine::install(executor, &access, &signer, udid, IDENTIFIER, &|step| {
+            eprintln!("{} helper app: {step}", crate::install::stamp());
+            say(step);
+        })
     });
     if let Err(e) = installed {
         return Outcome::Failed(e.to_string());
