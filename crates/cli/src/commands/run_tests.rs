@@ -105,3 +105,30 @@ fn a_missing_directory_and_a_directory_without_a_project_are_refused() {
     std::fs::write(dir.path().join("init"), "").unwrap();
     assert!(nothing_to_run(dir.path(), false).is_ok());
 }
+
+#[test]
+fn a_pongo_given_is_the_one_a_start_takes() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let pongo = dir.path().join("Pongo.bin");
+    std::fs::write(&pongo, b"pongo").unwrap();
+
+    // When
+    let given = local_pongo(&args(&["--bare", "--pongo", pongo.to_str().unwrap()])).unwrap();
+    let none = local_pongo(&args(&["--bare"])).unwrap();
+    let missing = local_pongo(&args(&["--bare", "--pongo", dir.path().join("missing").to_str().unwrap()]));
+
+    // Then
+    assert_eq!(given, Some(pongo));
+    assert_eq!(none, None);
+    assert!(missing.is_err());
+}
+
+#[test]
+fn only_the_pongo_routes_take_a_pongo() {
+    // When
+    let takes = ["palera1n", "checkra1n", "ibss", "autogo"].map(through_pongo);
+
+    // Then
+    assert_eq!(takes, [true, true, false, false]);
+}

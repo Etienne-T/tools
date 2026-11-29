@@ -9,6 +9,11 @@ and fails if it is missing or empty.
 
 ## [Unreleased]
 
+### Command line
+
+- `orchard run --pongo FILE` starts the device through that Pongo; before, it
+  was used for the build only, and the start went through the released one.
+
 ## [0.3.1] - 2026-11-30
 
 ### Command line
