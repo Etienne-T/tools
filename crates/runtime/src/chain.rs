@@ -278,9 +278,7 @@ fn run_tool(executor: &Executor, session: &mut Session<Host>, from: Mode, name: 
         orchard_cache::runlog::hide(ecid);
     }
     // Resolved while the device is present: its sysfs node goes away after checkm8.
-    // checkra1n is not helped by the port reset (orchard's Python CLI runs
-    // it without).
-    let control = (from == Mode::Dfu && name == "palera1n")
+    let control = (from == Mode::Dfu)
         .then(|| crate::replug::port_control(&location, std::path::Path::new("/sys/bus/usb/devices")))
         .flatten();
     let (log, log_path) = executor.log_file(name)?;
@@ -288,7 +286,7 @@ fn run_tool(executor: &Executor, session: &mut Session<Host>, from: Mode, name: 
     let reset_off = crate::flags::port_reset().is_some_and(|w| w.is_zero());
     let shown: Vec<String> = args.iter().map(|a| std::path::Path::new(a).file_name().map_or_else(|| a.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned())).collect();
     step(&format!("Starting {label} {} on the device at {location} ({from:?} mode), limit {seconds} s", shown.join(" ")));
-    if from == Mode::Dfu && name == "palera1n" {
+    if from == Mode::Dfu {
         step(&match (&control, reset_off) {
             (Some(_), true) => "USB port reset: switched off (ORCHARD_PORT_RESET_SECONDS=0)".to_owned(),
             (Some(_), false) => format!("USB port reset: ready, {:.1} s after the device drops if it is not back", crate::replug::timing().settle.as_secs_f64()),
@@ -543,6 +541,13 @@ fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+/// How long a start goes without the device, counted over the tool's
+/// attempts, before "Reconnect the cable" comes up.
+const STALLED: Duration = Duration::from_secs(30);
+/// A stall this old belongs to an earlier start.
+const STALL_FORGOTTEN: Duration = Duration::from_secs(180);
+static STALLED_SINCE: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+
 /// Follows palera1n's log while it runs and tells the flow: the stall after
 /// checkm8 (the device must be replugged at the device), its end, and the
 /// start of iPadOS's boot.
@@ -582,7 +587,18 @@ impl Progress {
                 }
                 let back = returned(&log);
                 let gave_up = resetting.as_ref().is_none_or(|done| done.load(Ordering::Relaxed));
-                if !stalled && !back && gave_up && wait.is_some_and(|(at, settle)| at.elapsed() >= settle) {
+                // How long the start has been without the device, over the
+                // tool's attempts: the notice comes only after STALLED.
+                let long = {
+                    let mut since = STALLED_SINCE.lock().expect("stall clock");
+                    if back || since.is_some_and(|at| at.elapsed() > STALL_FORGOTTEN) {
+                        *since = None;
+                    } else if since.is_none() && wait.is_some() {
+                        *since = Some(Instant::now());
+                    }
+                    since.is_some_and(|at| at.elapsed() >= STALLED)
+                };
+                if !stalled && !back && gave_up && long && wait.is_some_and(|(at, settle)| at.elapsed() >= settle) {
                     stalled = true;
                     let _ = events.send(Event::BootStalled);
                 }

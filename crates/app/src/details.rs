@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 
 const LINE: f32 = 18.;
 const LOG_LINES: f32 = 3.;
-/// Padding 12 + attempt + 6 + stage + 6 + three log lines + padding 12.
-const PANEL: f32 = 12. + LINE + 6. + LINE + 6. + LOG_LINES * LINE + 12.;
+/// Its frame, 1 px each side, + padding 12 + attempt + 6 + stage + 6 +
+/// three log lines + padding 12.
+const PANEL: f32 = 2. + 12. + LINE + 6. + LINE + 6. + LOG_LINES * LINE + 12.;
 
 pub fn details(installer: &mut Installer, cx: &mut Context<Installer>) -> Div {
     installer.details.set(if installer.details_open { 1. } else { 0. });

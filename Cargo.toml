@@ -16,7 +16,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 license = "GPL-2.0-or-later"
 publish = false
@@ -41,6 +41,8 @@ tempfile = "3"
 crc32fast = "1"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+# The TLS ureq already brings: lockdown's session with a device running iOS.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 [patch.crates-io]
 # See vendor/gpui/PATCHED.md.

@@ -19,12 +19,14 @@ use std::path::{Path, PathBuf};
 /// The largest image Pongo's uploader takes.
 const LIMIT: u64 = 128 << 20;
 /// The static tools every payload gets besides BusyBox, and where they go.
-const TOOL_FILES: [(&str, &str); 5] = [
+/// `sfdisk` where the tools have it: BusyBox's `fdisk` writes no GPT.
+const TOOL_FILES: [(&str, &str); 6] = [
     ("dropbear", "usr/sbin"),
     ("dropbearkey", "usr/bin"),
     ("wpa_supplicant", "usr/sbin"),
     ("wpa_cli", "usr/bin"),
     ("iw", "usr/sbin"),
+    ("sfdisk", "usr/sbin"),
 ];
 const SESSION_FILES: [&str; 2] = ["usb-session", "usb-identity"];
 const AUTHORIZED: &str = "etc/orchard/authorized_keys";
@@ -861,7 +863,7 @@ struct.pack_into('<Q', elf, 32, 64)
 struct.pack_into('<HH', elf, 54, 56, 1)
 struct.pack_into('<I', elf, 64, 1)
 for name in ('busybox', 'dropbear', 'dropbearkey', 'wpa_supplicant', 'wpa_cli', 'iw', 'orchard-write',
-             'orchard-install-usb', 'resize2fs', 'tune2fs'):
+             'orchard-install-usb', 'resize2fs', 'tune2fs', 'sfdisk'):
     (pathlib.Path(sys.argv[1]) / name).write_bytes(bytes(elf) + name.encode())
 PY
 "#,
@@ -923,6 +925,7 @@ PY
             "etc/motd 644",
             "usr/sbin/dropbear 755",
             "usr/bin/wpa_cli 755",
+            "usr/sbin/sfdisk 755",
             "lib/modules/6.0-test/kernel/drivers/in-tree.ko 644",
         ] {
             assert!(

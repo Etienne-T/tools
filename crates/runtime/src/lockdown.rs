@@ -23,9 +23,11 @@ pub struct Answers {
     pub ecid: Option<String>,
     /// e.g. iPad7,5.
     pub product: Option<String>,
+    /// The iOS or iPadOS version it runs, e.g. 17.7.1.
+    pub version: Option<String>,
 }
 
-fn request(stream: &mut UnixStream, body: Dictionary) -> Result<Dictionary> {
+fn request<S: Read + Write>(stream: &mut S, body: Dictionary) -> Result<Dictionary> {
     let mut xml = Vec::new();
     Value::Dictionary(body).to_writer_xml(&mut xml).map_err(|e| Error::new(Code::Network, e.to_string()))?;
     stream.write_all(&(xml.len() as u32).to_be_bytes())?;
@@ -44,7 +46,7 @@ fn request(stream: &mut UnixStream, body: Dictionary) -> Result<Dictionary> {
         .ok_or_else(|| Error::new(Code::Network, "lockdown's answer is not a property list"))
 }
 
-fn get(stream: &mut UnixStream, key: &str) -> Result<Option<Value>> {
+fn get<S: Read + Write>(stream: &mut S, key: &str) -> Result<Option<Value>> {
     let mut body = Dictionary::new();
     body.insert("Label".into(), "orchard-installer".into());
     body.insert("Request".into(), "GetValue".into());
@@ -68,7 +70,121 @@ pub fn ask(socket: &Path, udid: &str) -> Result<Answers> {
     }
     let product = get(&mut stream, "ProductType")?.and_then(|v| v.as_string().map(str::to_owned));
     let ecid = get(&mut stream, "UniqueChipID")?.and_then(|v| v.as_unsigned_integer()).map(|n| format!("{n:x}"));
-    Ok(Answers { ecid, product })
+    let version = get(&mut stream, "ProductVersion")?.and_then(|v| v.as_string().map(str::to_owned));
+    Ok(Answers { ecid, product, version })
+}
+
+/// The device's own certificate, as the pair record has it, is the one it
+/// must show: nothing else is asked of it. (Its key is too short for the
+/// signature checks of today's TLS libraries; the connection is the cable.)
+#[derive(Debug)]
+struct Paired {
+    device: Vec<u8>,
+    schemes: Vec<rustls::SignatureScheme>,
+}
+
+impl rustls::client::danger::ServerCertVerifier for Paired {
+    fn verify_server_cert(
+        &self,
+        end_entity: &rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _name: &rustls::pki_types::ServerName<'_>,
+        _ocsp: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> std::result::Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        if end_entity.as_ref() == self.device.as_slice() {
+            Ok(rustls::client::danger::ServerCertVerified::assertion())
+        } else {
+            Err(rustls::Error::General("the device shows another certificate than the one it was paired with".into()))
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _cert: &rustls::pki_types::CertificateDer<'_>,
+        _dss: &rustls::DigitallySignedStruct,
+    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        _message: &[u8],
+        _cert: &rustls::pki_types::CertificateDer<'_>,
+        _dss: &rustls::DigitallySignedStruct,
+    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.schemes.clone()
+    }
+}
+
+/// A session as the computer the device trusts: lockdown's StartSession
+/// with the pair record's ids, then TLS with its certificates.
+fn session(socket: &Path, udid: &str) -> Result<rustls::StreamOwned<rustls::ClientConnection, UnixStream>> {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
+    let wrong = |what: &str| Error::new(Code::Network, format!("the pair record's {what} can't be used"));
+    let record = usbmux::pair_record(socket, udid)?;
+    let text = |key: &str| record.get(key).and_then(Value::as_string).map(str::to_owned).ok_or_else(|| wrong(key));
+    let pem = |key: &str| record.get(key).and_then(Value::as_data).map(<[u8]>::to_vec).ok_or_else(|| wrong(key));
+    let host = CertificateDer::from_pem_slice(&pem("HostCertificate")?).map_err(|_| wrong("HostCertificate"))?;
+    let key = PrivateKeyDer::from_pem_slice(&pem("HostPrivateKey")?).map_err(|_| wrong("HostPrivateKey"))?;
+    let device = CertificateDer::from_pem_slice(&pem("DeviceCertificate")?).map_err(|_| wrong("DeviceCertificate"))?;
+
+    let mut stream = usbmux::connect(socket, udid, PORT)?;
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(10)))?;
+    let mut start = Dictionary::new();
+    start.insert("Label".into(), "orchard-installer".into());
+    start.insert("ProtocolVersion".into(), "2".into());
+    start.insert("Request".into(), "StartSession".into());
+    start.insert("HostID".into(), text("HostID")?.into());
+    start.insert("SystemBUID".into(), text("SystemBUID")?.into());
+    let reply = request(&mut stream, start)?;
+    if let Some(error) = reply.get("Error").and_then(Value::as_string) {
+        // PasswordProtected: locked since it started. InvalidHostID: the
+        // user took the trust back on the device.
+        return Err(Error::new(Code::Refused, format!("the device refused the session ({error})")).hint("unlock the device and tap Trust"));
+    }
+    if reply.get("EnableSessionSSL").and_then(Value::as_boolean) != Some(true) {
+        return Err(Error::new(Code::Network, "lockdown offered no secure session"));
+    }
+    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let schemes = provider.signature_verification_algorithms.supported_schemes();
+    let tls = |e: rustls::Error| Error::new(Code::Network, format!("TLS with the device: {e}"));
+    let mut config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(tls)?
+        .dangerous()
+        .with_custom_certificate_verifier(std::sync::Arc::new(Paired { device: device.as_ref().to_vec(), schemes }))
+        .with_client_auth_cert(vec![host], key)
+        .map_err(tls)?;
+    config.enable_sni = false;
+    let name = ServerName::try_from("lockdown.device").map_err(|_| wrong("name"))?;
+    let connection = rustls::ClientConnection::new(std::sync::Arc::new(config), name).map_err(tls)?;
+    Ok(rustls::StreamOwned::new(connection, stream))
+}
+
+/// Sends a device running iOS into recovery mode, as the computer it
+/// trusts. The device restarts; its answer may not arrive any more.
+pub fn enter_recovery(socket: &Path, udid: &str) -> Result<()> {
+    let mut session = session(socket, udid)?;
+    let mut body = Dictionary::new();
+    body.insert("Label".into(), "orchard-installer".into());
+    body.insert("Request".into(), "EnterRecovery".into());
+    match request(&mut session, body) {
+        Ok(reply) => match reply.get("Error").and_then(Value::as_string) {
+            Some(error) => Err(Error::new(Code::Refused, format!("the device did not restart into recovery mode ({error})"))),
+            None => Ok(()),
+        },
+        // Gone before it answered: the restart.
+        Err(e) if e.code == Code::Io => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 #[cfg(test)]

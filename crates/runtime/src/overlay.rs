@@ -60,6 +60,12 @@ pub struct Companion {
 /// The companion built into this installer (see build.rs), if it was.
 static EMBEDDED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/companion.tar"));
 
+/// The companion as it was built into this installer: a tar archive, empty
+/// where there was none.
+pub(crate) fn embedded() -> &'static [u8] {
+    EMBEDDED
+}
+
 impl Companion {
     /// The companion built into the installer.
     pub fn embedded() -> Result<Companion> {

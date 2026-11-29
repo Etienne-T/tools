@@ -13,7 +13,89 @@ and fails if it is missing or empty.
 
 - After gaster, the ibss route waits up to 30 seconds for the device to
   connect again (and again after its USB reset before the iBSS), as long as
-  Linux can take to address it, and says so once and again when it is back. `ORCHARD_GASTER_RECONNECT_SECONDS` sets the wait.
+  Linux can take to address it, and says so once and again when it is back.
+  `ORCHARD_GASTER_RECONNECT_SECONDS` sets the wait.
+
+## [0.3.0] - 2026-11-29
+
+### Command line
+
+- `orchard install` follows the installer's new flow on the terminal. It
+  starts from the device running iPadOS or iOS and says what to do in every
+  other mode: nothing connected, recovery, DFU, pwned DFU, Linux running.
+  With the Dopamine helper it asks for the Apple ID, its password and
+  Apple's code, lists the steps on the device, and `r` installs the helper
+  app again.
+- Without `--split` or the new `--no-split`, `install` offers both in the
+  terminal, to choose with the arrow keys, in place of a yes/no question.
+- `install --access palera1n|checkra1n|dopamine` names the helper that
+  resizes; `--ios VERSION` answers which iPadOS a device in DFU or recovery
+  mode has; `--apple-id` and `--apple-password-file` answer the sign-in.
+- `install` and `launch` take `--palera1n-version 3|2.4` and
+  `--port-reset SECONDS` (Linux; 0 turns the USB port reset off).
+- `install --split` on a device in pwned DFU mode asks for a normal restart
+  first; before, it went straight to the install.
+- A RAM payload carries `sfdisk` at `/usr/sbin/sfdisk` where orchard's tools
+  have it: BusyBox's `fdisk` writes no GPT.
+- The USB port reset on Linux also follows checkra1n and gaster (the iBSS
+  route): where the device drops off USB after the exploit and stays away,
+  its port is switched off and on again, as with palera1n. checkra1n's start
+  for `resize --checkra1n` keeps the other CPU cores busy with `--busy-cpu`.
+- `resize --checkra1n` follows a restart: when Resize APFS renames iOS's update
+  snapshot and restarts the device, the command asks for DFU mode, starts it with
+  checkra1n again and puts the app back, instead of waiting for an answer that
+  cannot come.
+
+### Installer and launcher
+
+- The tools a device is started with are fetched once the device is found:
+  those of the helper and the way of starting in effect for it, and those
+  chosen in the Options when the dialog is closed with Done. Before, only
+  palera1n came ahead, for every device, and the rest at its step.
+- On a Mac, the DFU steps say that the Finder may ask to update or restore
+  the device, and to click Cancel there.
+- A device that needs a board for pwned DFU mode is left running iOS when
+  the split is skipped, and restarted normally after the split: the board
+  takes it from a normal iOS.
+- Installing the helper app shows Details with each step. A locked device
+  is said in plain words instead of Xcode's output. The signing profile of
+  an earlier run is used again while it lasts, so a second try starts at
+  once. An iPhone XR and later running iOS is found, drawn without a Home
+  button, and takes the helper app (its identifier in the form Xcode asks
+  for).
+- The helper app on the device: its Storage access page is as designed
+  (icons, the steps in one line with their arrows, the amber note about
+  reopening the app). With Resize APFS on the same device, a screen restart
+  one app asked for no longer opens the other.
+- A download that was cut off goes on where it was when the installer or
+  `orchard install` is started again, in place of starting over. While the
+  install waits for the system image, it says how far the download is.
+- The installer, the launcher and `orchard install` read which helpers and
+  ways of starting a device has from the release's board data; they dropped
+  that file when unpacking it, and so offered palera1n alone.
+- The installer and the launcher start from a device that runs iOS or iPadOS:
+  plug it in, unlock it, tap Trust. They restart it into recovery mode
+  themselves and guide the few seconds of buttons from there; the same
+  before the install. A device already in DFU, pwned DFU or recovery mode is
+  taken as it is.
+- "Found your iPad" names the model, the iOS or iPadOS version and the mode,
+  and says what comes next. Where the version can't be read (DFU and
+  recovery mode) it asks whether it is 15 or later.
+- Options, beside Continue: what starts the resize helper (palera1n,
+  checkra1n or Dopamine) and what starts the system (palera1n, checkra1n or
+  iBSS), the palera1n version, and on Linux the wait before the USB port
+  reset and keeping the CPU cores busy.
+- Dopamine as the resize helper, the only one on A12 chips: the window signs
+  the helper app with your Apple ID (it asks for it where Xcode has none),
+  installs it and waits while you turn on Developer Mode and open it.
+- A12 devices: the install and the launcher wait for the device in pwned DFU
+  mode, which a usbliter8 board brings it into.
+- Starting your iPad is one screen; "Reconnect the cable" appears only after
+  the start has stalled for 30 seconds.
+- `orchard install --json` and `orchard launch --json`: the state before a
+  device is connected is `connect` (it was `waiting-for-dfu`), and several
+  devices are `several`.
+
 
 ## [0.2.1] - 2026-11-29
 
@@ -119,7 +201,6 @@ and fails if it is missing or empty.
 - Bundle identifiers are under `org.orchardlinux`.
 - The window's log is the same run log as the command line's, with the
   tools' output in it.
-
 ## [0.1.5] - 2026-11-25
 
 Releases up to 0.1.5 have no changelog entries; their notes are on the

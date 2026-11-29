@@ -104,7 +104,19 @@ pub fn start(executor: &Executor, session: &mut Session<Host>, board: &str, keys
     // with gaster's mark.
     if !pwned {
         say("Entering the boot ROM with gaster");
-        crate::busy::around("gaster", || session.gaster(None, worker()))?;
+        // The USB port reset (Linux), by gaster's lines in the run log:
+        // each time it looks for the device and does not find it again.
+        let reset_off = crate::flags::port_reset().is_some_and(|w| w.is_zero());
+        let replug = orchard_cache::runlog::path().filter(|_| !reset_off).and_then(|log| {
+            let control = crate::replug::port_control(&session.device().location, std::path::Path::new("/sys/bus/usb/devices"))?;
+            let from = std::fs::metadata(log).map_or(0, |m| m.len());
+            Some(crate::replug::Watcher::start_gaster(log.to_owned(), from, control))
+        });
+        let entered = crate::busy::around("gaster", || session.gaster(None, worker()));
+        if let Some(replug) = replug {
+            replug.finish();
+        }
+        entered?;
     }
     if needs_keys {
         say("Unwrapping the firmware keys on the device");

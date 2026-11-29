@@ -8,7 +8,7 @@
 use crate::args::Global;
 use super::term::{bar, gradient, s, Span, Term, BLUE, FG, GREEN, MUTED, RED, SUB, TITLE, TRACK, YELLOW};
 use orchard_flow::recovery::{self, Phase, Run};
-use orchard_flow::{Again, App, Event, Flow, Layout, Link, Seen, Sequence, State, UsbMode, MIN_OMARCHY_GB};
+use orchard_flow::{Again, App, Event, Flow, Layout, Link, Sequence, State, UsbMode, MIN_OMARCHY_GB};
 use orchard_runtime::driver::{self, Observer, Options};
 use orchard_runtime::release::{Platform, Receipt};
 use serde_json::{json, Value};
@@ -46,6 +46,9 @@ pub struct InstallArgs {
     /// goes into the existing split.
     #[arg(long, num_args = 0..=1, value_name = "GB")]
     pub split: Option<Option<u32>>,
+    /// Don't resize and don't ask: the system goes into the existing split
+    #[arg(long, conflicts_with = "split")]
+    pub no_split: bool,
     /// Approve erasing the partitions after iPadOS
     #[arg(long)]
     pub yes: bool,
@@ -70,6 +73,23 @@ pub struct InstallArgs {
     /// ORCHARD_BUSY_CPU=1)
     #[arg(long)]
     pub busy_cpu: bool,
+    /// How iPadOS is entered to resize it (palera1n, checkra1n, dopamine);
+    /// otherwise the first that fits the device
+    #[arg(long, value_name = "ROUTE", value_parser = ["palera1n", "checkra1n", "dopamine"])]
+    pub access: Option<String>,
+    /// The iPadOS or iOS version on the device, where it can't say (DFU and
+    /// recovery mode): 14, 15.8, ...; asked when not given
+    #[arg(long, value_name = "VERSION")]
+    pub ios: Option<String>,
+    /// dopamine: the Apple ID that signs the helper app; asked when needed
+    #[arg(long, value_name = "ID")]
+    pub apple_id: Option<String>,
+    /// dopamine: the Apple ID's password: a file, or - for the first line of
+    /// stdin; asked when needed
+    #[arg(long, value_name = "FILE")]
+    pub apple_password_file: Option<PathBuf>,
+    #[command(flatten)]
+    pub tool: ToolFlags,
     #[command(flatten)]
     pub short: BootOnlyFlags,
     /// Seconds to wait for each step the person does (DFU mode, a cable); 0 waits for ever
@@ -93,6 +113,113 @@ pub struct InstallArgs {
     /// device attached in DFU mode)
     #[arg(long, value_name = "BOARD", requires = "kernel")]
     pub device: Option<String>,
+}
+
+/// How the tools that start a device from DFU mode are run.
+#[derive(clap::Args)]
+pub struct ToolFlags {
+    /// The palera1n to run: 3 (the 3.0 beta) or 2.4; otherwise
+    /// ORCHARD_PALERA1N_BETA
+    #[arg(long, value_name = "VERSION", value_parser = ["3", "2.4"])]
+    pub palera1n_version: Option<String>,
+    /// Linux: seconds after which a device that dropped off USB during the
+    /// start has its port reset (up to 15); 0 never. Otherwise
+    /// ORCHARD_PORT_RESET_SECONDS, else 10
+    #[arg(long, value_name = "SECONDS", value_parser = clap::value_parser!(u8).range(0..=15))]
+    pub port_reset: Option<u8>,
+}
+
+/// The flow's Options from the flags; None when none of them was given, so
+/// the environment's switches count as before.
+fn flow_options(access: Option<&str>, tool: &ToolFlags, busy_cpu: bool) -> Option<orchard_flow::Options> {
+    use orchard_flow::{Helper, Palera1n};
+    if access.is_none() && tool.palera1n_version.is_none() && tool.port_reset.is_none() {
+        return None;
+    }
+    let env = |name: &str| std::env::var(name).ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+    let helper = access.map(|a| match a {
+        "dopamine" => Helper::Dopamine,
+        "checkra1n" => Helper::Checkra1n,
+        _ => Helper::Palera1n,
+    });
+    let two = match tool.palera1n_version.as_deref() {
+        Some(version) => version == "2.4",
+        None => env("ORCHARD_PALERA1N_BETA").as_deref() == Some("0"),
+    };
+    let seconds = tool.port_reset.or_else(|| env("ORCHARD_PORT_RESET_SECONDS")?.parse::<f64>().ok().map(|s| s.clamp(0., 15.).round() as u8)).unwrap_or(10);
+    Some(orchard_flow::Options {
+        helper,
+        start: None,
+        palera1n: if two { Palera1n::Two } else { Palera1n::Three },
+        port_reset: (seconds > 0).then_some(seconds),
+        busy_cpu: busy_cpu || orchard_runtime::flags::busy_cpu(),
+    })
+}
+
+/// `--ios VERSION` as the version question's answer: below 15 or not.
+fn ios_answer(version: &str) -> Option<orchard_flow::OsVersion> {
+    let major: u32 = version.trim().split('.').next()?.parse().ok()?;
+    Some(if major < 15 { orchard_flow::OsVersion::Below15 } else { orchard_flow::OsVersion::AtLeast15 })
+}
+
+/// "iPad" or "iPhone".
+fn kind_of(device: &orchard_flow::Device) -> &'static str {
+    use orchard_flow::Model;
+    match device.model {
+        Model::IpadHome | Model::IpadNoHome => "iPad",
+        Model::IphoneHome | Model::IphoneNoHome => "iPhone",
+    }
+}
+
+/// "Starting Omarchy on this iPhone needs usbliter8".
+fn board_notice(out: &mut Out, device: &orchard_flow::Device) {
+    let kind = kind_of(device);
+    out.warn(format!("Starting {} on this {kind} needs usbliter8", orchard_flow::system_name()));
+    out.sub(format!("You need an RP2350 board with usbliter8 on it, connected between this {kind} and the computer."));
+}
+
+/// A device the flow can't go on with as it is: what it is in, and what
+/// the person does next. The end of the run where nothing they do helps.
+fn found_stop(out: &mut Out, device: &orchard_flow::Device, mode: UsbMode, view: &orchard_flow::rules::FoundView) -> Option<(Exit, &'static str, String)> {
+    use orchard_flow::rules::Next as Then;
+    out.term.live(None);
+    out.term.blank();
+    out.term.line(vec![s(format!("  {}  ", device.name), SUB), s(found_in(mode), YELLOW)]);
+    match view.next {
+        Then::VersionUnsupported => {
+            let ranges: Vec<String> = device
+                .routes
+                .access
+                .iter()
+                .flat_map(|a| &a.versions)
+                .map(|(from, to)| match to {
+                    Some(to) => format!("{from} to {to}"),
+                    None => format!("{from} or later"),
+                })
+                .collect();
+            let said = orchard_flow::for_device("This iPadOS version isn't supported yet");
+            out.fail(said);
+            out.sub(orchard_flow::for_device(&format!("Making room on this iPad needs iPadOS {}.", ranges.join(" or "))).to_owned());
+            out.muted("Supported devices: https://github.com/OrchardLinux/orchard/blob/main/docs/compatibility.md");
+            return Some((Exit::Unsupported, "unsupported-version", said.to_owned()));
+        }
+        Then::LinuxRunning => {
+            out.event(json!({"event": "needs", "action": "shut-down-linux", "device": device.name}));
+            out.heading("Linux is running", None);
+            out.sub(orchard_flow::for_device("To install again, shut down Linux and start your iPad normally."));
+        }
+        _ => {
+            let steps = orchard_flow::restart_steps(device.sequence);
+            out.event(json!({"event": "needs", "action": "restart", "device": device.name, "steps": steps}));
+            out.heading("Next, restart it normally", None);
+            out.sub(format!("{}{}.", steps[..1].to_uppercase(), &steps[1..]));
+            if view.board_notice {
+                board_notice(out, device);
+            }
+        }
+    }
+    out.term.live_restart(vec![s(orchard_flow::for_device("Waiting for it to start iPadOS"), SUB)]);
+    None
 }
 
 /// Short forms of `--boot ROUTE` where the command takes boot routes only.
@@ -157,6 +284,8 @@ pub struct LaunchArgs {
     /// ORCHARD_BUSY_CPU=1)
     #[arg(long)]
     pub busy_cpu: bool,
+    #[command(flatten)]
+    pub tool: ToolFlags,
     #[command(flatten)]
     pub short: BootFlags,
     /// Seconds to wait for DFU mode; 0 waits for ever
@@ -535,18 +664,6 @@ fn recovery_events(phase: &Phase, typed: &[char]) -> Vec<Event> {
     out
 }
 
-/// "Put your iPad in DFU mode", and the device with the mode it is in.
-fn mode_header(out: &mut Out, device: &orchard_flow::Device, mode: &str) {
-    use orchard_flow::Model;
-    let kind = match device.model {
-        Model::IpadHome | Model::IpadNoHome => "iPad",
-        Model::IphoneHome | Model::IphoneNoHome => "iPhone",
-    };
-    out.term.live(None);
-    out.term.blank();
-    out.heading(format!("Put your {kind} in DFU mode"), None);
-    out.term.line(vec![s(format!("  {}  ", device.name), SUB), s(mode, YELLOW)]);
-}
 
 /// The guided run on the terminal: what is shown, since when its phase
 /// runs (the flow keeps no clock), and the countdown drawn last.
@@ -568,7 +685,7 @@ fn state_name(state: &State) -> String {
     kebab(&format!("{state:?}"))
 }
 
-/// A type's name in --json: `WaitingForDfu` is `waiting-for-dfu`.
+/// A type's name in --json: `DfuAgain` is `dfu-again`.
 fn kebab(debug: &str) -> String {
     let name: String = debug.chars().take_while(|c| c.is_alphanumeric()).collect();
     let mut out = String::new();
@@ -654,7 +771,7 @@ struct Waiting {
     shown: bool,
     sequence: Option<Sequence>,
     /// The connected device, and its mode, whose own steps are showing.
-    seen: Option<(String, UsbMode)>,
+    seen: Option<(String, UsbMode, bool)>,
 }
 
 /// The app's three tabs (1.1): which buttons the device has.
@@ -714,33 +831,18 @@ impl Waiting {
 
 /// A device is connected, but in another mode than DFU (the app's 1.2): its
 /// name, the mode it is in, and the steps for its own buttons.
-fn wrong_mode(out: &mut Out, seen: &Seen, wait: u64) {
-    let mode = match seen.mode {
-        UsbMode::Recovery => "recovery mode",
-        UsbMode::Normal => "normal mode",
-        UsbMode::Install => "install mode",
-        _ => "another mode",
-    };
-    // It is on the cable already: the steps start at its buttons.
-    let list = &steps(seen.device.sequence)[1..];
-    out.event(json!({"event": "needs", "action": "dfu", "device": seen.device.name, "mode": mode, "steps": list.iter().map(|(p, d)| format!("{}{}", plain(p), if d.is_empty() { String::new() } else { format!(" ({d})") })).collect::<Vec<_>>(), "wait_s": wait}));
-    mode_header(out, &seen.device, mode);
-    for (i, (parts, duration)) in list.iter().enumerate() {
-        let width: usize = parts.iter().map(|(t, _)| t.chars().count()).sum();
-        let mut l = vec![s(format!("  {}  ", i + 1), MUTED)];
-        l.extend(parts.iter().cloned());
-        if !duration.is_empty() {
-            l.push(s(format!("{}{duration}", " ".repeat(48usize.saturating_sub(width))), MUTED));
-        }
-        out.term.line(l);
+/// How a found device is: "in DFU mode", "running iPadOS".
+fn found_in(mode: UsbMode) -> &'static str {
+    match mode {
+        UsbMode::Dfu => "in DFU mode",
+        UsbMode::PwnedDfu => "in pwned DFU mode",
+        UsbMode::Recovery => "in recovery mode",
+        UsbMode::Install | UsbMode::Installed => "running Linux",
+        UsbMode::Pongo | UsbMode::M1n1 => "in a loader",
+        _ => orchard_flow::for_device("running iPadOS"),
     }
-    out.term.blank();
-    if out.term.tty {
-        out.term.line(vec![s("  Having trouble? Press ", MUTED), s("t", BLUE), s(" for tips", MUTED)]);
-    }
-    out.term.live_restart(vec![s("Waiting for it in DFU mode", SUB)]);
-    out.term.keys(true);
 }
+
 
 /// Keys while waiting (T.1): ← and → change the tab (n, 7 and h name one),
 /// t shows the tips. With a device connected the steps are its own.
@@ -785,18 +887,25 @@ fn waiting_keys(out: &mut Out, waiting: &mut Waiting, wait: u64, typed: &[char],
 
 /// While nothing changes: the steps after a moment, the --wait limit.
 fn idle(out: &mut Out, last: &str, waiting: &mut Waiting, wait: u64) -> Option<ExitCode> {
-    if last == "waiting-for-dfu" && !waiting.shown && waiting.since.elapsed() > Duration::from_millis(1500) {
+    // Nothing connected: "Connect your device", once USB has had a moment.
+    if last == "connect" && !waiting.shown && waiting.since.elapsed() > Duration::from_millis(1500) {
         waiting.shown = true;
-        if out.term.tty {
-            tabbed_steps(out, waiting, Sequence::HomePower, wait);
-        } else {
-            waiting.sequence = Some(Sequence::HomePower);
-            dfu_block(out, "Put your device in DFU mode", None, Sequence::HomePower, None, wait);
-        }
+        out.term.live(None);
+        out.event(json!({"event": "needs", "action": "connect"}));
+        out.term.blank();
+        out.heading("Connect your device", None);
+        out.sub("Plug your iPad or iPhone into this computer with a USB cable. Then unlock it and tap Trust.");
+        out.term.live_restart(vec![s("Looking for a device", SUB)]);
     }
-    if wait > 0 && waiting.shown && waiting.since.elapsed() > Duration::from_secs(wait) && (last == "waiting-for-dfu" || last == "dfu-again") {
-        out.fail("No device showed up in DFU mode in time");
-        return Some(finish(out, Exit::NoDevice, "timeout", "no device in DFU mode"));
+    if wait > 0 && waiting.shown && waiting.since.elapsed() > Duration::from_secs(wait) {
+        if last == "connect" {
+            out.fail("No device showed up in time");
+            return Some(finish(out, Exit::NoDevice, "timeout", "no device"));
+        }
+        if last == "dfu-again" {
+            out.fail("No device showed up in DFU mode in time");
+            return Some(finish(out, Exit::NoDevice, "timeout", "no device in DFU mode"));
+        }
     }
     None
 }
@@ -825,6 +934,16 @@ struct Shared {
     guide_ended: bool,
     /// The guided run's phase last reported (--json).
     phase_said: Option<Phase>,
+    /// The step offers `r`: start over, try again, install the app again.
+    retry_key: bool,
+    /// "…hasn't answered yet" was said for this restart.
+    slow_said: bool,
+    /// "…isn't responding" was said while nothing is found.
+    unresponsive_said: bool,
+    /// "Unlock … and tap Trust" and "Restart … normally first" were said
+    /// for this DFU round.
+    trust_said: bool,
+    stuck_said: bool,
 }
 
 enum Next {
@@ -838,7 +957,7 @@ enum Next {
 impl Shared {
     fn new(app: App, wait: u64, global: &Global) -> Shared {
         let named = global.device.ecid.is_some() || global.device.location.is_some();
-        Shared { named, app, last: String::new(), waiting: Waiting::new(), stalled: false, others_said: Vec::new(), attempt_said: 1, stage_said: None, wait, guided: None, guide_ended: false, phase_said: None }
+        Shared { named, app, last: String::new(), waiting: Waiting::new(), stalled: false, others_said: Vec::new(), attempt_said: 1, stage_said: None, wait, guided: None, guide_ended: false, phase_said: None, retry_key: false, slow_said: false, unresponsive_said: false, trust_said: false, stuck_said: false }
     }
 
     /// The keys typed since the last call: the guided run's (returned as
@@ -849,7 +968,13 @@ impl Shared {
             typed.push(k);
         }
         waiting_keys(out, &mut self.waiting, self.wait, &typed, self.guided.is_some());
-        self.guided.as_ref().map(|g| recovery_events(&g.run.phase, &typed)).unwrap_or_default()
+        let mut events = self.guided.as_ref().map(|g| recovery_events(&g.run.phase, &typed)).unwrap_or_default();
+        // The key stays until the step changes: a try the flow doesn't
+        // take (the device is off the cable) can be made again.
+        if self.retry_key && typed.iter().any(|k| matches!(k, 'r' | 'R')) {
+            events.push(Event::Retry);
+        }
+        events
     }
 
     /// Shows the guided run RUN, or what changed of it; HEADER comes first
@@ -938,10 +1063,62 @@ impl Shared {
         }
     }
 
+    /// `r` does what the window's button does here; said only on a terminal.
+    fn offer_retry(&mut self, out: &mut Out, what: &str) {
+        if out.term.tty {
+            out.term.line(vec![s("  Press ", MUTED), s("r", BLUE), s(format!(" to {what}"), MUTED)]);
+            self.retry_key = true;
+            out.term.keys(true);
+        }
+    }
+
+    /// The restart out of recovery mode into iPadOS, which the installer
+    /// started.
+    fn restarting(&mut self, out: &mut Out, slow: bool, first: bool) {
+        if first {
+            self.slow_said = false;
+            out.term.live(None);
+            out.sub(orchard_flow::for_device("Leave it connected and unlock your iPad when the Lock Screen appears."));
+            out.term.live_restart(vec![s(orchard_flow::for_device("Starting your iPad"), FG), s("  about a minute", MUTED)]);
+        }
+        if slow && !self.slow_said {
+            self.slow_said = true;
+            out.event(json!({"event": "needs", "action": "unlock"}));
+            out.warn(orchard_flow::for_device("Your iPad hasn't answered yet. If it shows the Lock Screen or Home Screen and nothing happens, start over."));
+            self.offer_retry(out, "start over");
+        }
+    }
+
     /// DFU mode again (3.1), saying why; `name` is the system's name.
     /// In recovery mode the guided run takes the steps' place.
     fn dfu_again(&mut self, out: &mut Out, flow: &Flow, device: &orchard_flow::Device, why: Again, name: &str, wait: u64, first: bool) {
         let run = flow.state.recovery().filter(|_| out.term.tty).cloned();
+        let seen = match &flow.state {
+            State::DfuAgain { seen, .. } => *seen,
+            _ => None,
+        };
+        if first {
+            self.trust_said = false;
+            self.stuck_said = false;
+        }
+        // Locked, or not trusted yet: the installer keeps asking meanwhile.
+        if flow.enter_problem.is_some() && !self.trust_said {
+            self.trust_said = true;
+            out.event(json!({"event": "needs", "action": "unlock"}));
+            out.warn(orchard_flow::for_device("Unlock your iPad and tap Trust, so the installer can restart it."));
+        }
+        // Where the installer can't restart the device, the person does.
+        if run.is_none() && seen.is_some_and(orchard_flow::rules::user_restarts) && !self.stuck_said {
+            self.stuck_said = true;
+            let steps = orchard_flow::restart_steps(device.sequence);
+            out.event(json!({"event": "needs", "action": "restart", "device": device.name, "steps": steps}));
+            out.warn(orchard_flow::for_device(&format!("Restart your iPad normally first: {steps}. The installer goes on by itself.")));
+        }
+        // On a Mac the Finder offers to update or restore a device in
+        // recovery mode.
+        if first && cfg!(target_os = "macos") && seen != Some(UsbMode::Dfu) {
+            out.warn(orchard_flow::for_device("Your Mac may ask to update or restore your iPad. Click Cancel there."));
+        }
         // Its heading shows once, and again when the guided run is over.
         if !first && !self.guide_ended {
             if let Some(run) = &run {
@@ -954,17 +1131,24 @@ impl Shared {
             out.event(json!({"event": "retry", "reason": "start-failed"}));
         }
         let (title, sub): (String, String) = match why {
-            Again::Install => (format!("Next, install {name}"), orchard_flow::for_device("Put your iPad in DFU mode again, the same way as before.").to_owned()),
+            Again::Install if self.app == App::Launcher => (
+                orchard_flow::for_device("Put your iPad in DFU mode").to_owned(),
+                orchard_flow::for_device("Orchard then starts the system installed on your iPad.").to_owned(),
+            ),
+            Again::Install => (
+                orchard_flow::for_device("Put your iPad in DFU mode").to_owned(),
+                orchard_flow::for_device(&format!("The installer then starts your iPad and installs {name}.")).to_owned(),
+            ),
             Again::Retry | Again::RetryPrepare => (
                 orchard_flow::for_device("Starting your iPad didn't work").to_owned(),
-                format!("Put it in DFU mode again, the same way as before. {} then tries again.", orchard_flow::app_name(self.app)),
+                format!("Put it in DFU mode again. {} then tries again.", orchard_flow::app_name(self.app)),
             ),
-            Again::Split => (
-                orchard_flow::for_device("Put your iPad in DFU mode again").to_owned(),
+            Again::Split | Again::Prepare => (
+                orchard_flow::for_device("Put your iPad in DFU mode").to_owned(),
                 orchard_flow::for_device(&format!("The installer then starts your iPad to split the storage between iPadOS and {name}.")).to_owned(),
             ),
             Again::CheckSplit => (
-                orchard_flow::for_device("Put your iPad in DFU mode again").to_owned(),
+                orchard_flow::for_device("Put your iPad in DFU mode").to_owned(),
                 orchard_flow::for_device("Your iPad restarted while the storage was being split. In DFU mode the installer can check it.").to_owned(),
             ),
         };
@@ -981,6 +1165,14 @@ impl Shared {
                     out.heading(title, None);
                     out.sub(sub);
                 });
+            }
+            // In a terminal the installer restarts it into recovery mode,
+            // where the guided run takes over: nothing to do by hand yet.
+            None if out.term.tty && seen != Some(UsbMode::Dfu) && !self.guide_ended => {
+                out.term.blank();
+                out.heading(title, None);
+                out.sub(sub);
+                out.term.live_restart(vec![s(orchard_flow::for_device("Restarting your iPad into recovery mode"), SUB)]);
             }
             None => dfu_block(out, &title, Some(&sub), device.sequence, Some(&device.name), wait),
         }
@@ -1042,9 +1234,10 @@ impl Shared {
         let first = name_now != self.last;
         if first {
             out.event(json!({"event": "state", "state": name_now}));
-            if name_now != "waiting-for-dfu" && name_now != "dfu-again" {
+            if name_now != "dfu-again" {
                 out.term.keys(false);
             }
+            self.retry_key = false;
             self.last = name_now;
         }
         if flow.boot_stalled && !self.stalled {
@@ -1072,29 +1265,29 @@ impl Shared {
         let run = flow.state.recovery().filter(|_| out.term.tty);
         self.guide_ended = run.is_none() && self.guided.take().is_some();
         match &flow.state {
-            State::WaitingForDfu { .. } if run.is_some() => {
-                if first {
-                    self.waiting = Waiting::new();
-                }
-                // No steps of the other kinds while it shows.
-                self.waiting.shown = true;
-                self.waiting.seen = None;
-                let run = run.expect("checked").clone();
-                self.guide(out, &run, |out| mode_header(out, &run.device, "recovery mode"));
-            }
-            State::WaitingForDfu { seen, .. } => {
+            State::Connect => {
                 if first || self.guide_ended {
                     self.waiting = Waiting::new();
+                    self.unresponsive_said = false;
                 }
-                // A device that is connected in another mode gets its own
-                // steps, once per device and mode.
-                if let Some(seen) = seen.last() {
-                    let now = (seen.device.id.0.clone(), seen.mode);
-                    if self.waiting.seen.as_ref() != Some(&now) {
-                        self.waiting.seen = Some(now);
-                        self.waiting.shown = true;
-                        self.waiting.sequence = Some(seen.device.sequence);
-                        wrong_mode(out, seen, self.wait);
+                if flow.unresponsive && !self.unresponsive_said {
+                    self.unresponsive_said = true;
+                    out.event(json!({"event": "needs", "action": "replug"}));
+                    out.warn("A device is connected but isn't responding. Unplug the cable at the device and plug it back in.");
+                }
+            }
+            // A device the flow can't go on with as it is: its own steps
+            // into DFU mode, once per device and mode.
+            State::Found { device, mode, restart, .. }
+                if !orchard_flow::rules::found(self.app, &flow.options, device, *mode, *restart).can_continue =>
+            {
+                let now = (device.id.0.clone(), *mode, *restart);
+                if self.waiting.seen.as_ref() != Some(&now) {
+                    self.waiting.seen = Some(now);
+                    self.waiting.shown = true;
+                    let view = orchard_flow::rules::found(self.app, &flow.options, device, *mode, *restart);
+                    if let Some((exit, code, why)) = found_stop(out, device, *mode, &view) {
+                        return Next::Exit(finish(out, exit, code, &why));
                     }
                 }
             }
@@ -1104,7 +1297,7 @@ impl Shared {
                 out.muted("Supported devices: https://github.com/OrchardLinux/orchard/blob/main/docs/compatibility.md");
                 return Next::Exit(finish(out, Exit::Unsupported, "unsupported", &device.name));
             }
-            State::SeveralInDfu { .. } if first => {
+            State::Several { .. } if first => {
                 out.term.live(None);
                 out.warn(orchard_flow::SEVERAL_TITLE);
                 out.sub(self.unplug_hint());
@@ -1114,6 +1307,13 @@ impl Shared {
         }
         Next::Go { first }
     }
+}
+
+/// A question of the sign-in: asked for this state, and seen busy since.
+#[derive(Default, Clone, Copy)]
+struct Asked {
+    asked: bool,
+    busy: bool,
 }
 
 /// What the options answer before anything is started: the release index,
@@ -1131,6 +1331,9 @@ fn answers(args: &InstallArgs) -> Result<(String, Option<String>, Option<String>
         }
     }
     let secret = |p: &Option<PathBuf>| p.as_ref().map(read_secret).transpose();
+    if args.ios.as_deref().is_some_and(|v| ios_answer(v).is_none()) {
+        return wrong("--ios takes a version: 14, 15.8, ...", "ios version not a number");
+    }
     let (password, pin) = match (secret(&args.password_file), secret(&args.pin_file)) {
         (Ok(a), Ok(b)) => (a, b),
         (Err(e), _) | (_, Err(e)) => return wrong(&e, &e),
@@ -1222,8 +1425,17 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
     let send = |e: Event| {
         let _ = handle.events.send(e);
     };
+    if let Some(options) = flow_options(args.access.as_deref(), &args.tool, args.busy_cpu) {
+        send(Event::SetOptions(options));
+    }
     let mut shared = Shared::new(App::Installer, args.wait, global);
-    let mut found = false;
+    let mut found: Option<UsbMode> = None;
+    let mut resize_chosen: Option<bool> = None;
+    let mut sign_in = Asked::default();
+    let mut code = Asked::default();
+    let mut pwned_failed = 0u32;
+    // --apple-password-file, read when the sign-in asks.
+    let mut apple_password = args.apple_password_file.as_ref().map(read_secret);
     let mut split_done = false;
     let mut erase_done = false;
     let mut account_sent = false;
@@ -1270,6 +1482,10 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
             if let Some(code) = idle(&mut out, &shared.last, &mut shared.waiting, args.wait) {
                 return code;
             }
+            // The download the install waits for, as it goes on.
+            if let (Some(said), Some(percent)) = (&download_shown, orchard_runtime::exec::root_image_percent().filter(|_| out.term.tty)) {
+                out.term.live(Some(vec![s(said.clone(), SUB), s(format!("  {percent}%"), MUTED)]));
+            }
             continue;
         };
         let first = match shared.see(&mut out, &flow) {
@@ -1278,14 +1494,136 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
             Next::Go { first } => first,
         };
         match &flow.state {
-            State::WaitingForDfu { .. } | State::SeveralInDfu { .. } | State::Unsupported { .. } => {}
+            State::Connect | State::Several { .. } | State::Unsupported { .. } => {}
+            State::Restarting { slow, .. } => shared.restarting(&mut out, *slow, first),
+            State::HelperInstalling { .. } => {
+                if first {
+                    sign_in = Asked::default();
+                    code = Asked::default();
+                    out.term.live(None);
+                    out.sub(orchard_flow::for_device("Leave it connected and keep your iPad unlocked."));
+                    out.term.live_restart(vec![s("Installing the helper app", FG), s("  about a minute", MUTED)]);
+                }
+            }
+            State::HelperSignIn { problem, busy, .. } => {
+                if *busy {
+                    if !sign_in.busy {
+                        sign_in.busy = true;
+                        out.term.live_restart(vec![s("Signing in", SUB)]);
+                    }
+                } else if !sign_in.asked || sign_in.busy {
+                    out.term.live(None);
+                    if !sign_in.asked {
+                        out.term.blank();
+                        out.heading("Sign in with your Apple ID", None);
+                        out.sub(orchard_flow::for_device("Your iPad only accepts the helper app when it's signed with an Apple ID. Your sign-in goes only to Apple."));
+                        out.muted("With a free Apple ID the signature lasts 7 days.");
+                    }
+                    if let Some(problem) = problem {
+                        out.warn(problem);
+                    }
+                    // The flags answer once; after a refusal it is asked.
+                    let given = !sign_in.asked;
+                    sign_in = Asked { asked: true, busy: false };
+                    let apple_id = args.apple_id.clone().filter(|_| given).or_else(|| out.term.ask(vec![s(format!("  {:<19}", "Apple ID"), SUB)], false)).filter(|v| !v.trim().is_empty());
+                    let password = match (&apple_id, apple_password.take().filter(|_| given)) {
+                        (None, _) => None,
+                        (Some(_), Some(Ok(password))) => Some(password),
+                        (Some(_), Some(Err(e))) => {
+                            out.fail(&e);
+                            return finish(&mut out, Exit::Usage, "usage", &e);
+                        }
+                        (Some(_), None) => out.term.ask(vec![s(format!("  {:<19}", "Password"), SUB)], true).filter(|v| !v.is_empty()),
+                    };
+                    let (Some(apple_id), Some(password)) = (apple_id, password) else {
+                        out.event(json!({"event": "needs", "action": "input", "flag": "--apple-id"}));
+                        out.fail("Run again with --apple-id ID and --apple-password-file FILE (or - for stdin)");
+                        return finish(&mut out, Exit::Usage, "input", "no Apple ID");
+                    };
+                    send(Event::EditSignIn { apple_id: apple_id.trim().to_owned(), password });
+                    send(Event::Continue);
+                }
+            }
+            State::HelperCode { problem, busy, .. } => {
+                if *busy {
+                    if !code.busy {
+                        code.busy = true;
+                        out.term.live_restart(vec![s("Checking the code", SUB)]);
+                    }
+                } else if !code.asked || code.busy {
+                    out.term.live(None);
+                    if !code.asked {
+                        out.sub("Enter the code Apple sent to your devices.");
+                    }
+                    if let Some(problem) = problem {
+                        out.warn(problem);
+                    }
+                    code = Asked { asked: true, busy: false };
+                    let Some(typed) = out.term.ask(vec![s(format!("  {:<19}", "Code"), SUB)], false).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()) else {
+                        out.event(json!({"event": "needs", "action": "input", "what": "apple-code"}));
+                        out.fail("Apple asks for a code it sent to your devices: run this in a terminal to type it");
+                        return finish(&mut out, Exit::Usage, "input", "no code");
+                    };
+                    send(Event::EditCode(typed));
+                    send(Event::Continue);
+                }
+            }
+            State::HelperSteps { .. } => {
+                if first {
+                    const STEPS: [&str; 3] = [
+                        "Turn on Developer Mode in Settings > Privacy & Security, if it isn't on yet. Your iPad restarts. Confirm Turn On.",
+                        "Trust your Apple ID in Settings > General > VPN & Device Management",
+                        "Open Orchard Installer and tap Continue",
+                    ];
+                    out.term.live(None);
+                    out.event(json!({"event": "needs", "action": "helper-steps", "steps": STEPS.iter().map(|t| orchard_flow::for_device(t)).collect::<Vec<_>>()}));
+                    out.term.blank();
+                    out.heading("Set up the helper app", None);
+                    out.sub(orchard_flow::for_device("Orchard Installer is now on your iPad. Do these steps there."));
+                    for (i, step) in STEPS.iter().enumerate() {
+                        out.term.line(vec![s(format!("  {}  ", i + 1), MUTED), s(orchard_flow::for_device(step), FG)]);
+                    }
+                    out.term.line(vec![s("  The screen restarts once after step 3. If Orchard Installer doesn't open again by itself, reopen it within 20 seconds.", YELLOW)]);
+                    shared.offer_retry(&mut out, "install the app again");
+                    out.term.live_restart(vec![s("Waiting for the helper app", SUB)]);
+                }
+            }
+            State::HelperInstallFailed { reason, .. } => {
+                if first {
+                    out.term.live(None);
+                    out.fail("The helper app couldn't be installed");
+                    out.sub(reason);
+                    out.sub(orchard_flow::for_device("Your iPad and its data weren't touched."));
+                    if !out.term.tty {
+                        return finish(&mut out, Exit::Failed, "helper", reason);
+                    }
+                    shared.offer_retry(&mut out, "try again");
+                }
+            }
+            State::WaitPwned { failed, restarting, .. } => {
+                if first {
+                    pwned_failed = 0;
+                    out.term.live(None);
+                    if *restarting {
+                        out.sub(orchard_flow::for_device("Your iPad restarts normally first. Wait for it, then use your board."));
+                    }
+                    out.event(json!({"event": "needs", "action": "pwned-dfu"}));
+                    out.sub(orchard_flow::for_device("Put your iPad in pwned DFU mode with your board."));
+                    out.term.live_restart(vec![s("Waiting for it in pwned DFU mode", SUB)]);
+                }
+                if *failed > pwned_failed {
+                    pwned_failed = *failed;
+                    out.warn(orchard_flow::for_device("That didn't work. Your iPad started iPadOS again. Try again with your board."));
+                }
+            }
             State::UsbAccessNeeded => {
                 if first {
                     out.warn("This computer needs to allow USB access for the device. Approving it asks for your password.");
                     send(Event::Continue);
                 }
             }
-            State::Found { device, .. } => {
+            // One the flow can't go on with shows its steps (Shared::see).
+            State::Found { device, mode, restart, .. } if orchard_flow::rules::found(App::Installer, &flow.options, device, *mode, *restart).can_continue => {
                 // The kernel built here is one platform's: on a board of
                 // another the release's own would go in without a word.
                 if let Some(layer) = kernel.as_ref().filter(|layer| !layer.boards.contains(&device.board)) {
@@ -1295,25 +1633,71 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
                     out.sub(format!("Leave --device out with the device in DFU mode, or name it: --device {}", device.board));
                     return finish(&mut out, Exit::Usage, "kernel", &said);
                 }
-                if !found {
-                    found = true;
+                // Once per mode it is found in: on the way to the split it
+                // comes by again (pwned DFU mode, then iPadOS).
+                if found != Some(*mode) {
+                    found = Some(*mode);
                     shared.waiting.shown = false;
+                    shared.waiting.seen = None;
                     out.term.live(None);
-                    out.ok(format!("{} in DFU mode", device.name));
-                    // Resizing is opt-in: --split, or yes to the question.
-                    let resize = args.split.is_some() || {
-                        let q = vec![s(orchard_flow::for_device("  Resize iPadOS first? "), FG), s(format!("Without resizing, {name} goes into the existing split. "), MUTED), s("[y/N] ", MUTED)];
-                        matches!(out.term.ask(q, false).as_deref().map(str::trim), Some("y" | "Y" | "yes"))
+                    out.ok(format!("{} {}", device.name, found_in(*mode)));
+                    let view = orchard_flow::rules::found(App::Installer, &flow.options, device, *mode, *restart);
+                    if view.board_notice {
+                        board_notice(&mut out, device);
+                    }
+                    // --split or --no-split, else chosen here; without a
+                    // terminal nothing is resized.
+                    let resize = match resize_chosen {
+                        Some(resize) => resize,
+                        None if args.split.is_some() => true,
+                        None if args.no_split || !out.term.tty => false,
+                        None => {
+                            out.term.blank();
+                            out.heading("Next, make room", None);
+                            let rows = vec![
+                                vec![s(format!("{:<24}", "Split the storage"), FG), s(orchard_flow::for_device(&format!("iPadOS gives up space for {name}")), MUTED)],
+                                vec![s(format!("{:<24}", "Skip this step"), FG), s(orchard_flow::for_device("only if this iPad has been set up before"), MUTED)],
+                            ];
+                            match out.term.pick(&rows, 0, "↑ ↓ choose · Enter go on · Esc leave") {
+                                Some(index) => index == 0,
+                                None => {
+                                    send(Event::Quit);
+                                    return finish(&mut out, Exit::Interrupted, "interrupted", "left the choice");
+                                }
+                            }
+                        }
                     };
+                    resize_chosen = Some(resize);
                     if resize {
-                        send(Event::Continue);
-                    } else {
+                        // "Which iPadOS is on it?", where the device can't say.
+                        if view.version_question {
+                            let os = args.ios.as_deref().and_then(ios_answer).or_else(|| {
+                                let q = vec![s(orchard_flow::for_device("  Which iPadOS is on it? "), FG), s("1", BLUE), s(" 15 or later  ", MUTED), s("2", BLUE), s(" 12 to 14  ", MUTED), s("[1] ", MUTED)];
+                                out.term.ask(q, false).map(|a| if a.trim() == "2" { orchard_flow::OsVersion::Below15 } else { orchard_flow::OsVersion::AtLeast15 })
+                            });
+                            if let Some(os) = os {
+                                send(Event::SelectVersion(os));
+                            }
+                        }
+                        // --access names a helper this device doesn't take.
+                        if let Some(wanted) = flow.options.helper.filter(|h| orchard_flow::rules::helper_fit(device, *h) == orchard_flow::rules::Fit::No) {
+                            out.warn(format!("{wanted:?} isn't available for this {}. The installer takes one that is.", kind_of(device)));
+                        }
+                    }
+                    match (*mode, resize) {
+                        // In pwned DFU mode the install comes next; making
+                        // room needs iPadOS first.
+                        (UsbMode::PwnedDfu, true) => send(Event::MakeRoom),
+                        (UsbMode::PwnedDfu, false) | (_, true) => send(Event::Continue),
                         // Into the existing split (the window's Skip).
-                        send(Event::Skip);
-                        send(Event::ConfirmSkip);
+                        (_, false) => {
+                            send(Event::Skip);
+                            send(Event::ConfirmSkip);
+                        }
                     }
                 }
             }
+            State::Found { .. } => {}
             State::WaitingForIpados { slow, .. } => {
                 shared.starting(&mut out, &flow, first);
                 if *slow && !slow_said {
@@ -1417,7 +1801,7 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
             State::NotPrepared { .. } => {
                 out.term.live(None);
                 out.fail(orchard_flow::for_device("Your iPad's storage isn't split yet"));
-                out.sub(orchard_flow::for_device(&format!("{name} goes into storage split off from iPadOS. Run again and resize iPadOS first (answer y, or --split).")).to_owned());
+                out.sub(orchard_flow::for_device(&format!("{name} goes into storage split off from iPadOS. Run again and split the storage first (choose it, or --split).")).to_owned());
                 out.event(json!({"event": "needs", "action": "input", "flag": "--split"}));
                 send(Event::Quit);
                 std::thread::sleep(Duration::from_secs(1));
@@ -1428,8 +1812,8 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
                     account_sent = true;
                     out.term.live(None);
                     // In DFU mode again (or the first time, into the existing split).
-                    if shared.waiting.shown || !found {
-                        found = true;
+                    if shared.waiting.shown || found.is_none() {
+                        found = Some(UsbMode::Dfu);
                         out.ok(format!("{} in DFU mode", flow.state.device().map(|d| d.name.as_str()).unwrap_or("Your device")));
                         shared.waiting.shown = false;
                     }
@@ -1454,7 +1838,10 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
                                 out.sub(said.clone());
                             }
                             out.term.live_restart(vec![s(said.clone(), SUB)]);
-                            download_shown = Some(said);
+                            download_shown = Some(said.clone());
+                        }
+                        if let Some(percent) = orchard_runtime::exec::root_image_percent().filter(|_| out.term.tty) {
+                            out.term.live(Some(vec![s(said, SUB), s(format!("  {percent}%"), MUTED)]));
                         }
                     }
                     None if env.is_some() && account.valid() && !account_continued => {
@@ -1500,7 +1887,10 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
                             out.sub(said.clone());
                         }
                         out.term.live_restart(vec![s(said.clone(), SUB)]);
-                        download_shown = Some(said);
+                        download_shown = Some(said.clone());
+                    }
+                    if let Some(percent) = orchard_runtime::exec::root_image_percent().filter(|_| out.term.tty) {
+                        out.term.live(Some(vec![s(said, SUB), s(format!("  {percent}%"), MUTED)]));
                     }
                 } else if !*streamed {
                     download_shown = None;
@@ -1578,6 +1968,9 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
 fn make_account(out: &mut Out, user: &str, password: Option<String>, pin: Option<String>, args: &InstallArgs) -> Option<orchard_flow::Account> {
     out.term.blank();
     out.heading("Create your account", Some(orchard_flow::for_device("Your iPad is getting ready in the meantime.").into()));
+    if cfg!(target_os = "macos") {
+        out.sub("If your Mac asks to allow an accessory, click Allow.");
+    }
     out.term.blank();
     out.term.line(vec![s(format!("  {:<19}", "Username"), SUB), s(user, FG)]);
     let password = secret_pair(out, "Password", "Repeat password", "--password-file", password, "password", |p| (p.chars().count() >= 8).then_some(()).ok_or("The password needs 8 or more characters"))?;
@@ -1641,6 +2034,9 @@ pub fn launch(global: &Global, args: &LaunchArgs) -> ExitCode {
         // starts only the entry it names.
         send(Event::AskEntry);
     }
+    if let Some(options) = flow_options(None, &args.tool, args.busy_cpu) {
+        send(Event::SetOptions(options));
+    }
     let mut shared = Shared::new(App::Launcher, args.wait, global);
     let mut chosen = false;
     loop {
@@ -1675,15 +2071,24 @@ pub fn launch(global: &Global, args: &LaunchArgs) -> ExitCode {
                     send(Event::Continue);
                 }
             }
-            State::Found { device, .. } => {
+            State::Found { device, mode, restart, .. } if orchard_flow::rules::found(App::Launcher, &flow.options, device, *mode, *restart).can_continue => {
                 if first {
                     out.term.live(None);
-                    out.ok(format!("{} in DFU mode", device.name));
+                    out.ok(format!("{} {}", device.name, found_in(*mode)));
                     // Running the command is the go-ahead; the window asks.
                     send(Event::Continue);
                 }
             }
             State::Launching { .. } => shared.starting(&mut out, &flow, first),
+            State::Restarting { slow, .. } => shared.restarting(&mut out, *slow, first),
+            State::WaitPwned { .. } => {
+                if first {
+                    out.term.live(None);
+                    out.event(json!({"event": "needs", "action": "pwned-dfu"}));
+                    out.sub(orchard_flow::for_device("Put your iPad in pwned DFU mode with your board."));
+                    out.term.live_restart(vec![s("Waiting for it in pwned DFU mode", SUB)]);
+                }
+            }
             State::DfuAgain { device, why, .. } => shared.dfu_again(&mut out, &flow, device, *why, "", args.wait, first),
             State::ChooseSystem { entries, selected, .. } if !chosen => {
                 out.term.live(None);
@@ -1827,9 +2232,25 @@ mod tests {
         }
     }
 
+    /// The flags become the window's Options; none of them leaves the
+    /// environment's switches in charge.
+    #[test]
+    fn the_flags_are_the_windows_options() {
+        let tool = |palera1n_version: Option<&str>, port_reset| ToolFlags { palera1n_version: palera1n_version.map(str::to_owned), port_reset };
+        assert!(flow_options(None, &tool(None, None), true).is_none());
+        let o = flow_options(Some("dopamine"), &tool(Some("2.4"), Some(0)), false).unwrap();
+        assert_eq!((o.helper, o.palera1n, o.port_reset), (Some(orchard_flow::Helper::Dopamine), orchard_flow::Palera1n::Two, None));
+        let o = flow_options(Some("checkra1n"), &tool(Some("3"), Some(15)), true).unwrap();
+        assert_eq!((o.helper, o.palera1n, o.port_reset, o.busy_cpu), (Some(orchard_flow::Helper::Checkra1n), orchard_flow::Palera1n::Three, Some(15), true));
+        assert_eq!(ios_answer("14.8"), Some(orchard_flow::OsVersion::Below15));
+        assert_eq!(ios_answer("15"), Some(orchard_flow::OsVersion::AtLeast15));
+        assert_eq!(ios_answer("new"), None);
+    }
+
     #[test]
     fn state_names_are_kebab_case() {
-        assert_eq!(state_name(&State::start()), "waiting-for-dfu");
+        assert_eq!(state_name(&State::start()), "connect");
+        assert_eq!(state_name(&State::UsbAccessNeeded), "usb-access-needed");
     }
 
     #[test]
@@ -1877,6 +2298,8 @@ mod tests {
             model: orchard_flow::Model::IpadHome,
             sequence,
             support: orchard_flow::Support::Supported,
+            os: orchard_flow::OsVersion::Unknown,
+            routes: orchard_flow::Routes::default(),
         };
         Run { device, phase }
     }
@@ -1934,6 +2357,8 @@ mod tests {
 
     #[test]
     fn the_guided_run_says_what_went_wrong() {
+        // The words are an iPad's once the device is known to be one.
+        orchard_flow::set_device_model(orchard_flow::Model::IpadHome);
         let first = |phase: Phase| {
             let block = recovery_block(&run(Sequence::HomePower, phase), 0.);
             (plain(&block[0]), block[0][1].1)

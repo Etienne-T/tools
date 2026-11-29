@@ -156,12 +156,61 @@ pub fn start(options: Options, observer: impl Observer) -> Result<Handle> {
         jobs: installing::spawn(executor.clone(), tx.clone()),
         launcher_jobs: crate::launcher::spawn(executor.clone(), tx.clone()),
         companion_jobs: companion::spawn(tx.clone(), options.cache.join("logs")),
+        udids: Default::default(),
+        app_options: orchard_flow::Options::default(),
+        login: Default::default(),
+        checkra1n: Default::default(),
         executor,
         events: tx,
         observer,
     };
     std::thread::spawn(move || driver.run(catalog, rx));
     Ok(handle)
+}
+
+/// What the sign-in screens say when Apple, or the way to it, said no.
+fn refusal(why: &str, code: bool) -> String {
+    let lower = why.to_lowercase();
+    if lower.contains("network") || lower.contains("connect") || lower.contains("timed out") || lower.contains("in time") || lower.contains("resolve") {
+        "Couldn't reach Apple. Check this computer's internet connection.".into()
+    } else if code {
+        "Apple didn't accept this code.".into()
+    } else if lower.contains("entered incorrectly") || lower.contains("password") || lower.contains("account") {
+        "Apple didn't accept this Apple ID or password.".into()
+    } else {
+        why.to_owned()
+    }
+}
+
+/// Sends a device running iOS into recovery mode, on a thread of its own.
+/// A device that is locked or hasn't trusted this computer yet is asked
+/// again for a minute; why it didn't go comes back as Event::RecoveryFailed.
+fn enter_recovery(udid: Option<String>, events: Sender<Event>) {
+    std::thread::spawn(move || {
+        let Some(udid) = udid else {
+            let _ = events.send(Event::RecoveryFailed("the device is not known to usbmuxd".into()));
+            return;
+        };
+        let socket = std::path::Path::new(crate::usbmux::SOCKET);
+        let mut told = false;
+        for _ in 0..20 {
+            match crate::lockdown::enter_recovery(socket, &udid) {
+                Ok(()) => {
+                    eprintln!("{} lockdown: restart into recovery mode sent", crate::install::stamp());
+                    return;
+                }
+                // Off USB: it has left iOS.
+                Err(e) if e.code == orchard_cache::Code::NotFound => return,
+                Err(e) => {
+                    eprintln!("{} lockdown: restart into recovery mode: {e}", crate::install::stamp());
+                    if !std::mem::replace(&mut told, true) {
+                        let _ = events.send(Event::RecoveryFailed(e.to_string()));
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_secs(3));
+        }
+    });
 }
 
 struct Driver<O: Observer> {
@@ -174,10 +223,44 @@ struct Driver<O: Observer> {
     jobs: Sender<Job>,
     launcher_jobs: Sender<crate::launcher::Job>,
     companion_jobs: Sender<CompanionJob>,
+    /// The UDID each device had while it ran iOS, for what is asked of it there.
+    udids: std::collections::BTreeMap<orchard_flow::DeviceId, String>,
+    /// The Options as they start; the environment's switches count until
+    /// the user changes one.
+    app_options: orchard_flow::Options,
+    /// An Apple sign-in that waits for its code.
+    login: std::sync::Arc<std::sync::Mutex<Option<crate::access_dopamine::Login>>>,
+    /// The session of checkra1n's helper, until it is taken off again.
+    checkra1n: std::sync::Arc<std::sync::Mutex<Option<crate::access_checkra1n::Companion>>>,
     observer: O,
 }
 
 impl<O: Observer> Driver<O> {
+    /// Hands a start what the Options chose. `system`: it starts the
+    /// install system or an installed one (the helper has its own tool).
+    fn choose(&self, next: &Flow, system: bool) {
+        // The route: the Options' choice, or the only way from where the
+        // device is (pwned DFU mode).
+        let pwned = next.ctx().at == Some(UsbMode::PwnedDfu);
+        let o = &next.options;
+        let route = match next.start_method().filter(|_| system && (o.start.is_some() || pwned)) {
+            Some(orchard_flow::Start::Palera1n) => Some("palera1n"),
+            Some(orchard_flow::Start::Checkra1n) => Some("checkra1n"),
+            Some(orchard_flow::Start::Ibss) => Some("ibss"),
+            None => None,
+        };
+        crate::flags::choose_boot(route);
+        // How the tools are run, once the user changed that; until then
+        // the environment's switches count.
+        if self.app_options != *o {
+            crate::flags::choose(crate::flags::Chosen {
+                palera1n_two: o.palera1n == orchard_flow::Palera1n::Two,
+                port_reset: Some(Duration::from_secs(u64::from(o.port_reset.unwrap_or(0)))),
+                busy_cpu: o.busy_cpu,
+            });
+        }
+    }
+
     fn feed(&mut self, flow: Flow, event: Event) -> Flow {
         // Failures carry their reason only in the event: keep it.
         if matches!(event, Event::ChainFailed(_) | Event::AssetFailed(..) | Event::SplitRefused(_) | Event::InstallFinished { ok: false } | Event::SplitFinished { ok: false }) {
@@ -199,6 +282,10 @@ impl<O: Observer> Driver<O> {
                     | Effect::BootEntry(_)
                     | Effect::PrepareRecovery(_)
                     | Effect::RestartFromRecovery(_)
+                    | Effect::EnterRecovery(_)
+                    | Effect::InstallHelper(_)
+                    | Effect::InstallHelperAgain(_)
+                    | Effect::RemoveHelper(_)
             );
             if acts_on_device && !self.live {
                 self.observer.problem(&format!("not live: skipped {effect:?} (run with --live to act on the device)"));
@@ -225,6 +312,7 @@ impl<O: Observer> Driver<O> {
                 Effect::StartInstall(account) => drop(self.jobs.send(Job::Start(account))),
                 Effect::RestartStream => drop(self.jobs.send(Job::Restart)),
                 Effect::ListEntries(_) => {
+                    self.choose(&next, true);
                     if let Some(device) = next.state.device() {
                         drop(self.launcher_jobs.send(crate::launcher::Job::List(device.clone())));
                     }
@@ -235,9 +323,119 @@ impl<O: Observer> Driver<O> {
                 Effect::PrepareRecovery(id) => crate::recovery_mode::spawn(id, false, self.events.clone()),
                 Effect::RestartFromRecovery(id) => crate::recovery_mode::spawn(id, true, self.events.clone()),
                 Effect::BootInstallEnv(_) | Effect::BootIpadosWithOverlay(_) => {
+                    self.choose(&next, matches!(effect, Effect::BootInstallEnv(_)));
+                    // checkra1n's helper (iOS 12 to 14): iOS as it starts it,
+                    // and the companion's helper put there for this session.
+                    if matches!(effect, Effect::BootIpadosWithOverlay(_)) && next.helper() == Some(orchard_flow::Helper::Checkra1n) {
+                        let (executor, events, jobs, slot) = (self.executor.clone(), self.events.clone(), self.companion_jobs.clone(), self.checkra1n.clone());
+                        let device = next.state.device().cloned();
+                        std::thread::spawn(move || {
+                            let token = crate::overlay::Identity::random().token_hex();
+                            let started = crate::overlay::Companion::embedded()
+                                .and_then(|companion| crate::access_checkra1n::companion(&executor, &companion.helper, &token, orchard_flow::system_name()));
+                            match (started, device) {
+                                (Ok(session), Some(device)) => {
+                                    let _ = jobs.send(CompanionJob::Attach { udid: session.udid.clone(), device, token });
+                                    *slot.lock().expect("checkra1n") = Some(session);
+                                }
+                                (Ok(_), None) => {}
+                                (Err(e), _) => drop(events.send(Event::ChainFailed(e.to_string()))),
+                            }
+                        });
+                        continue;
+                    }
                     self.executor.run(&effect, next.state.device())
                 }
-                effect if self.fetch => self.executor.run(&effect, next.state.device()),
+                // Work the flow asks for that nothing does yet: the flow
+                // goes on when the device gets there another way (a restart
+                // into recovery mode by hand), and the helper app says so.
+                Effect::EnterRecovery(id) => enter_recovery(self.udids.get(&id).cloned(), self.events.clone()),
+                Effect::RemoveHelper(_) => {
+                    let slot = self.checkra1n.clone();
+                    std::thread::spawn(move || {
+                        if let Some(session) = slot.lock().expect("checkra1n").take() {
+                            if let Err(e) = session.remove() {
+                                eprintln!("{} checkra1n: the helper stays on the device until the next session: {e}", crate::install::stamp());
+                            }
+                        }
+                    });
+                }
+                // The helper app (Dopamine): signed and installed on a
+                // thread of its own; once it is there, the companion's
+                // connection is tried with its token.
+                Effect::InstallHelper(ref id) | Effect::InstallHelperAgain(ref id) => {
+                    let again = matches!(effect, Effect::InstallHelperAgain(_));
+                    let (udid, device) = (self.udids.get(id).cloned(), next.state.device().cloned());
+                    let (executor, events, jobs) = (self.executor.clone(), self.events.clone(), self.companion_jobs.clone());
+                    std::thread::spawn(move || {
+                        let (Some(udid), Some(device)) = (udid, device) else {
+                            let _ = events.send(Event::HelperFailed("the device is not known to usbmuxd".into()));
+                            return;
+                        };
+                        if again {
+                            crate::helper_app::forget(&executor, &udid);
+                        }
+                        // Each step, for the Details beside the wait.
+                        let lines = std::sync::Mutex::new(Vec::new());
+                        let say = |step: &str| {
+                            let mut lines = lines.lock().expect("lines lock");
+                            lines.push(step.to_owned());
+                            let _ = events.send(Event::StartLog(lines.clone()));
+                        };
+                        let _ = events.send(match crate::helper_app::install(&executor, &udid, &say) {
+                            crate::helper_app::Outcome::Installed { token } => {
+                                let _ = jobs.send(CompanionJob::Attach { udid, device, token });
+                                Event::HelperInstalled
+                            }
+                            crate::helper_app::Outcome::NeedsSignIn => Event::HelperNeedsSignIn,
+                            crate::helper_app::Outcome::Failed(why) => Event::HelperFailed(why),
+                        });
+                    });
+                }
+                Effect::SignIn { apple_id, password } => {
+                    let (executor, events, slot) = (self.executor.clone(), self.events.clone(), self.login.clone());
+                    std::thread::spawn(move || {
+                        let event = match crate::access_dopamine::login(&executor, &apple_id, &password) {
+                            Ok(mut login) => match login.next(Duration::from_secs(120)) {
+                                crate::access_dopamine::Asked::Code => {
+                                    *slot.lock().expect("login") = Some(login);
+                                    Event::SignInNeedsCode
+                                }
+                                crate::access_dopamine::Asked::Done => Event::SignedIn,
+                                crate::access_dopamine::Asked::Refused(why) => Event::SignInRefused(refusal(&why, false)),
+                            },
+                            Err(e) => Event::SignInRefused(refusal(&e.to_string(), false)),
+                        };
+                        let _ = events.send(event);
+                    });
+                }
+                Effect::SubmitCode(code) => {
+                    let (events, slot) = (self.events.clone(), self.login.clone());
+                    std::thread::spawn(move || {
+                        let Some(mut login) = slot.lock().expect("login").take() else {
+                            let _ = events.send(Event::SignInRefused("The sign-in ended. Sign in again.".into()));
+                            return;
+                        };
+                        let event = match login.code(&code).map(|()| login.next(Duration::from_secs(120))) {
+                            Ok(crate::access_dopamine::Asked::Done) => Event::SignedIn,
+                            // Asked again: that code wasn't it.
+                            Ok(crate::access_dopamine::Asked::Code) => {
+                                *slot.lock().expect("login") = Some(login);
+                                Event::CodeRefused(refusal("", true))
+                            }
+                            Ok(crate::access_dopamine::Asked::Refused(why)) => Event::CodeRefused(refusal(&why, true)),
+                            Err(e) => Event::CodeRefused(refusal(&e.to_string(), true)),
+                        };
+                        let _ = events.send(event);
+                    });
+                }
+                effect if self.fetch => {
+                    // Which tools: the ones of the helper and start in effect.
+                    if effect == Effect::Fetch(orchard_flow::Asset::Palera1n) {
+                        self.executor.want(crate::exec::tools_of(self.app, &next));
+                    }
+                    self.executor.run(&effect, next.state.device())
+                }
                 _ => {}
             }
         }
@@ -386,6 +584,13 @@ impl<O: Observer> Driver<O> {
                             }
                         }
                         let seen_events = watcher.see(&catalog, &named);
+                        for seen in &seen_events {
+                            if let Event::Attached { device, mode: UsbMode::Normal } = seen {
+                                if let Some(udid) = watcher.udid(&device.id) {
+                                    self.udids.insert(device.id.clone(), udid);
+                                }
+                            }
+                        }
                         // Other Apple devices besides the one being worked on:
                         // neither app goes on until they're gone.
                         {
@@ -440,7 +645,15 @@ impl<O: Observer> Driver<O> {
                             let installer = self.app == App::Installer;
                             if let (true, Event::Attached { device, mode: UsbMode::Normal }) = (installer, &event) {
                                 let udid = watcher.normal_device(&device.id).and_then(|u| u.identity.udid.clone());
-                                if let (Some(udid), Some(token)) = (udid, self.executor.companion_token()) {
+                                // The token of the helper that runs there: the
+                                // helper app's on the route without DFU, else
+                                // the overlay's.
+                                let token = |udid: &str| match flow.helper() {
+                                    Some(orchard_flow::Helper::Dopamine) => crate::helper_app::token(&self.executor, udid),
+                                    Some(orchard_flow::Helper::Checkra1n) => self.checkra1n.lock().expect("checkra1n").as_ref().map(|s| s.token.clone()),
+                                    _ => self.executor.companion_token(),
+                                };
+                                if let Some((udid, token)) = udid.and_then(|udid| token(&udid).map(|token| (udid, token))) {
                                     let _ = self.companion_jobs.send(CompanionJob::Attach { udid, device: device.clone(), token });
                                 }
                             }

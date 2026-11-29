@@ -385,12 +385,12 @@ const SCHEME: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 
 /// The profile, entitlements and signing identity Xcode gives a stub app
 /// it builds for `team` and the device: (profile, entitlements, SHA-1).
-fn provision(work: &Path, team: &str, udid: &str) -> Result<(PathBuf, Vec<u8>, String)> {
+fn provision(work: &Path, team: &str, udid: &str, bundle: &str) -> Result<(PathBuf, Vec<u8>, String)> {
     let stub = work.join("stub");
     let project = stub.join(format!("{STUB}.xcodeproj"));
     std::fs::create_dir_all(project.join("xcshareddata/xcschemes"))?;
     std::fs::write(stub.join("main.swift"), "import UIKit\nUIApplicationMain(CommandLine.argc, CommandLine.unsafeArgv, nil, nil)\n")?;
-    std::fs::write(project.join("project.pbxproj"), PROJECT.replace("@STUB@", STUB).replace("@TEAM@", team).replace("@BUNDLE@", &identifier(team)))?;
+    std::fs::write(project.join("project.pbxproj"), PROJECT.replace("@STUB@", STUB).replace("@TEAM@", team).replace("@BUNDLE@", bundle))?;
     std::fs::write(project.join(format!("xcshareddata/xcschemes/{STUB}.xcscheme")), SCHEME.replace("@STUB@", STUB))?;
     let derived = work.join("derived");
     let built = run(
@@ -404,9 +404,7 @@ fn provision(work: &Path, team: &str, udid: &str) -> Result<(PathBuf, Vec<u8>, S
         Duration::from_secs(900),
     )?;
     if built.code != Some(0) {
-        let text = String::from_utf8_lossy(&built.stdout);
-        let last: Vec<&str> = text.trim().lines().rev().take(8).collect();
-        return Err(fail(format!("Xcode could not make a signing profile for the device:\n{}", last.into_iter().rev().collect::<Vec<_>>().join("\n"))));
+        return Err(fail(provision_failure(&format!("{}\n{}", String::from_utf8_lossy(&built.stdout), built.stderr))));
     }
     let app = derived.join(format!("Build/Products/Debug-iphoneos/{STUB}.app"));
     let profile = app.join("embedded.mobileprovision");
@@ -434,6 +432,54 @@ fn provision(work: &Path, team: &str, udid: &str) -> Result<(PathBuf, Vec<u8>, S
         [one] => Ok((profile, entitlements, (*one).to_owned())),
         other => Err(fail(format!("expected one valid signing certificate named \"{authority}\", found {}", other.len()))),
     }
+}
+
+/// How long a kept profile is taken: a free Apple ID's lasts 7 days.
+const PROFILE_KEPT: Duration = Duration::from_secs(5 * 24 * 3600);
+
+/// The profile, entitlements and identity an earlier run kept in `kept`,
+/// while they are fresh and the certificate is still in the keychain.
+fn kept_profile(kept: &Path, work: &Path) -> Option<(PathBuf, Vec<u8>, String)> {
+    let profile = kept.join("embedded.mobileprovision");
+    let age = std::fs::metadata(&profile).ok()?.modified().ok()?.elapsed().ok()?;
+    if age > PROFILE_KEPT {
+        return None;
+    }
+    let entitlements = std::fs::read(kept.join("entitlements.plist")).ok()?;
+    let sha1 = std::fs::read_to_string(kept.join("identity")).ok()?.trim().to_owned();
+    let listing = run(Command::new("security").args(["find-identity", "-v", "-p", "codesigning"]), work, Duration::from_secs(60)).ok()?.stdout;
+    (sha1.len() == 40 && String::from_utf8_lossy(&listing).contains(&sha1)).then_some((profile, entitlements, sha1))
+}
+
+fn keep_profile(kept: &Path, (profile, entitlements, sha1): &(PathBuf, Vec<u8>, String)) {
+    let done = std::fs::create_dir_all(kept)
+        .and_then(|_| std::fs::copy(profile, kept.join("embedded.mobileprovision")).map(drop))
+        .and_then(|_| std::fs::write(kept.join("entitlements.plist"), entitlements))
+        .and_then(|_| std::fs::write(kept.join("identity"), sha1));
+    if done.is_err() {
+        let _ = std::fs::remove_dir_all(kept);
+    }
+}
+
+/// Why Xcode made no profile, from what xcodebuild said: a locked device in
+/// plain words, else xcodebuild's own errors (its last lines where it names
+/// none).
+fn provision_failure(said: &str) -> String {
+    if said.contains("needs to be unlocked") {
+        return "Your iPad is locked. Unlock it and keep it unlocked, then try again.".to_owned();
+    }
+    let errors: Vec<&str> = said.lines().map(str::trim).filter(|l| l.contains("error:")).collect();
+    let shown = match errors.is_empty() {
+        true => said.trim().lines().rev().take(8).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>(),
+        false => errors.into_iter().take(4).collect(),
+    };
+    format!("Xcode could not make a signing profile for the device:\n{}", shown.join("\n"))
+}
+
+/// A UDID as Apple's tools take it: the form with a hyphen (A12 and later)
+/// in capitals, which xcodebuild insists on; the older hash as it is.
+fn apple_form(udid: &str) -> String {
+    if udid.contains('-') { udid.to_ascii_uppercase() } else { udid.to_owned() }
 }
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -587,9 +633,10 @@ fn name_app(app: &Path, identifier: &str) -> Result<PathBuf> {
     Ok(executable)
 }
 
-/// The identifier the app goes to xtool with, which puts its own prefix
-/// for the Apple ID's team in front.
-const XTOOL_IDENTIFIER: &str = "org.orchardlinux.resize-apfs";
+/// Resize APFS's identifier: what xtool is given (it puts its own prefix
+/// for the Apple ID's team in front), and what a team's name follows with
+/// Xcode ([`identifier`]).
+pub const RESIZE_APFS: &str = "org.orchardlinux.resize-apfs";
 
 /// xtool's command line: the macOS app starts its window without XTL_CLI;
 /// the AppImage runs without FUSE when it unpacks itself.
@@ -602,12 +649,12 @@ fn xtool_command(xtool: &Path) -> Command {
 /// Signs and installs with xtool, in this terminal: it may ask for the
 /// Apple ID, its password and the two-factor code (which go to Apple only),
 /// to trust the device, or to replace a certificate.
-fn with_xtool(executor: &Executor, prepared: &Prepared, work: &Path, udid: &str, say: &dyn Fn(&str)) -> Result<()> {
+fn with_xtool(executor: &Executor, prepared: &Prepared, work: &Path, udid: &str, base: &str, say: &dyn Fn(&str)) -> Result<()> {
     let xtool = xtool(executor)?;
     // Our own name, not Dopamine's: the copy never stands in for a Dopamine
     // the person installed themselves.
-    name_app(&prepared.app, XTOOL_IDENTIFIER)?;
-    let ipa = work.join("ResizeAPFS.ipa");
+    name_app(&prepared.app, base)?;
+    let ipa = work.join("app.ipa");
     std::fs::write(&ipa, prepared.ipa()?)?;
     let status = run(xtool_command(&xtool).args(["auth", "status"]), work, Duration::from_secs(120))?;
     if !(status.code == Some(0) && status.stdout.starts_with(b"Logged in")) {
@@ -620,7 +667,7 @@ fn with_xtool(executor: &Executor, prepared: &Prepared, work: &Path, udid: &str,
     let installed = xtool_command(&xtool).args(["install", "--usb", "--udid", udid]).arg(&ipa).status()?;
     match installed.success() {
         true => Ok(()),
-        false => Err(fail(format!("signing or installing Resize APFS failed (xtool: {installed})"))),
+        false => Err(fail(format!("signing or installing the app failed (xtool: {installed})"))),
     }
 }
 
@@ -632,9 +679,11 @@ pub enum Signer {
     Xtool,
 }
 
-/// Puts Resize APFS into the pinned Dopamine, signs it and installs it on
-/// the device `udid`. `say` is told each step.
-pub fn install(executor: &Executor, access: &Access, signer: &Signer, udid: &str, say: &dyn Fn(&str)) -> Result<()> {
+/// Puts an app (`access`: Resize APFS, or the installer's companion) into
+/// the pinned Dopamine, signs it and installs it on the device `udid`.
+/// `base` is the app's identifier, as [`RESIZE_APFS`]. `say` is told each step.
+pub fn install(executor: &Executor, access: &Access, signer: &Signer, udid: &str, base: &str, say: &dyn Fn(&str)) -> Result<()> {
+    let udid = &apple_form(udid);
     say("Fetching Dopamine");
     let receipt = Receipt { url: DOPAMINE.into(), bytes: DOPAMINE_BYTES, sha256: DOPAMINE_SHA256.into(), expanded_bytes: None };
     let ipa = std::fs::read(executor.download(&receipt)?)?;
@@ -642,24 +691,41 @@ pub fn install(executor: &Executor, access: &Access, signer: &Signer, udid: &str
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work)?;
     let done = (|| {
-        say("Putting Resize APFS into it");
+        say("Putting the app into it");
         let prepared = prepare(ipa, access, &work.join("app"))?;
         let team = match signer {
-            Signer::Xtool => return with_xtool(executor, &prepared, &work, udid, say),
+            Signer::Xtool => return with_xtool(executor, &prepared, &work, udid, base, say),
             Signer::Xcode { team } => team,
         };
         let app = &prepared.app;
-        say("Making a signing profile with Xcode");
-        let (profile, entitlements, sha1) = provision(&work, team, udid)?;
+        // The profile is for one identifier: the one the app is signed under.
+        let bundle = std::format!("{base}.{}", team.to_lowercase());
+        // Xcode makes one in seconds to a minute; the one of an earlier
+        // run is taken while it lasts and its certificate is still there.
+        let kept = executor.cache().join("companion").join("profiles").join(std::format!("{bundle}-{}", udid.to_ascii_lowercase()));
+        let (profile, entitlements, sha1) = match kept_profile(&kept, &work) {
+            Some(known) => {
+                say("Using the signing profile from last time");
+                known
+            }
+            None => {
+                say("Making a signing profile with Xcode");
+                let made = provision(&work, team, udid, &bundle)?;
+                keep_profile(&kept, &made);
+                made
+            }
+        };
         say("Signing");
-        sign(app, &work, &identifier(team), &profile, &entitlements, &sha1)?;
+        sign(app, &work, &bundle, &profile, &entitlements, &sha1)?;
         say("Installing on the device");
         let ran = run(Command::new("xcrun").args(["devicectl", "device", "install", "app", "--device", udid]).arg(app), &work, Duration::from_secs(600))?;
         match ran.code {
             Some(0) => Ok(()),
             _ => {
+                // A kept profile may be why: the next try makes a new one.
+                let _ = std::fs::remove_dir_all(&kept);
                 let text = std::format!("{}{}", ran.stderr, String::from_utf8_lossy(&ran.stdout));
-                Err(fail(std::format!("installing Resize APFS failed: {}", text.trim().chars().rev().take(800).collect::<String>().chars().rev().collect::<String>())))
+                Err(fail(std::format!("installing the app failed: {}", text.trim().chars().rev().take(800).collect::<String>().chars().rev().collect::<String>())))
             }
         }
     })();
@@ -667,9 +733,129 @@ pub fn install(executor: &Executor, access: &Access, signer: &Signer, udid: &str
     done
 }
 
+/// The pinned Dopamine, into the cache ahead of its use.
+pub fn fetch(executor: &Executor) -> Result<()> {
+    let receipt = Receipt { url: DOPAMINE.into(), bytes: DOPAMINE_BYTES, sha256: DOPAMINE_SHA256.into(), expanded_bytes: None };
+    executor.download(&receipt).map(drop)
+}
+
+/// Whether xtool holds an Apple sign-in from an earlier run.
+pub fn signed_in(executor: &Executor) -> Result<bool> {
+    let xtool = xtool(executor)?;
+    let work = executor.cache().join("work");
+    std::fs::create_dir_all(&work)?;
+    let status = run(xtool_command(&xtool).args(["auth", "status"]), &work, Duration::from_secs(120))?;
+    Ok(status.code == Some(0) && status.stdout.starts_with(b"Logged in"))
+}
+
+/// What a sign-in came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Asked {
+    /// Apple sent a code to the user's devices and waits for it.
+    Code,
+    Done,
+    /// In xtool's words (Apple's, where it passes them on).
+    Refused(String),
+}
+
+/// A sign-in with xtool under way, without a terminal: the Apple ID goes
+/// in as an option, the password and the code on its input, where xtool
+/// asks for them when no terminal is there. Both go to Apple only.
+pub struct Login {
+    child: std::process::Child,
+    input: std::process::ChildStdin,
+    said: std::sync::Arc<std::sync::Mutex<String>>,
+    /// How much of what xtool said was looked at already.
+    seen: usize,
+}
+
+pub fn login(executor: &Executor, apple_id: &str, password: &str) -> Result<Login> {
+    use std::io::{Read, Write};
+    use std::process::Stdio;
+    let xtool = xtool(executor)?;
+    let mut child = xtool_command(&xtool)
+        .args(["auth", "login", "--mode", "password", "--username", apple_id])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut input = child.stdin.take().expect("piped");
+    input.write_all(std::format!("{password}\n").as_bytes())?;
+    let said = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    for mut stream in [Box::new(child.stdout.take().expect("piped")) as Box<dyn Read + Send>, Box::new(child.stderr.take().expect("piped"))] {
+        let said = said.clone();
+        std::thread::spawn(move || {
+            let mut buffer = [0u8; 256];
+            while let Ok(n @ 1..) = stream.read(&mut buffer) {
+                said.lock().expect("said").push_str(&String::from_utf8_lossy(&buffer[..n]));
+            }
+        });
+    }
+    Ok(Login { child, input, said, seen: 0 })
+}
+
+impl Login {
+    /// Waits for what xtool comes to next: its end, or a question (after
+    /// the password, the only one is the code).
+    pub fn next(&mut self, within: Duration) -> Asked {
+        let until = Instant::now() + within;
+        loop {
+            let said = self.said.lock().expect("said").clone();
+            if let Ok(Some(status)) = self.child.try_wait() {
+                // What it printed last may still be on its way.
+                std::thread::sleep(Duration::from_millis(200));
+                let said = self.said.lock().expect("said").clone();
+                let error = said.rsplit("Error:").next().filter(|_| said.contains("Error:")).map(|e| e.trim().to_owned());
+                return match (status.success(), error) {
+                    (_, Some(error)) => Asked::Refused(error),
+                    (true, None) => Asked::Done,
+                    (false, None) => Asked::Refused(said.trim().lines().last().unwrap_or("xtool stopped").to_owned()),
+                };
+            }
+            // After "Logging in...": a line that ends in a colon waits for an answer.
+            let new = &said[self.seen.min(said.len())..];
+            if let Some(at) = new.find("Logging in") {
+                let rest = new[at..].trim_end();
+                if rest.ends_with(':') && rest.lines().count() > 1 {
+                    self.seen = said.len();
+                    return Asked::Code;
+                }
+            }
+            if Instant::now() > until {
+                let _ = self.child.kill();
+                return Asked::Refused("Apple did not answer in time".into());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    pub fn code(&mut self, code: &str) -> Result<()> {
+        use std::io::Write;
+        self.input.write_all(std::format!("{}\n", code.trim()).as_bytes())?;
+        Ok(())
+    }
+}
+
+impl Drop for Login {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_locked_device_is_said_plainly_and_xcodes_errors_alone_otherwise() {
+        let locked = "Command line invocation:\n    xcodebuild -project x\n{ platform:iOS, error:iPhone needs to be unlocked to enable development services }";
+        assert_eq!(provision_failure(locked), "Your iPad is locked. Unlock it and keep it unlocked, then try again.");
+        let other = "Command line invocation:\n    xcodebuild\nxcodebuild: error: No Accounts: Add a new account in Accounts settings.\n";
+        assert_eq!(provision_failure(other), "Xcode could not make a signing profile for the device:\nxcodebuild: error: No Accounts: Add a new account in Accounts settings.");
+        assert_eq!(apple_form("00008020-001a2b3c4d5e6f7a"), "00008020-001A2B3C4D5E6F7A");
+        assert_eq!(apple_form("0123456789abcdef0123456789abcdef01234567"), "0123456789abcdef0123456789abcdef01234567");
+    }
 
     /// A 64-bit Mach-O with one segment whose one section starts at
     /// `first`, and room after its load commands.

@@ -28,6 +28,7 @@ pub mod overlay;
 pub mod records;
 pub mod recovery_mode;
 pub mod usb_access;
+pub mod helper_app;
 mod held;
 pub mod usbmux;
 pub mod replug;
@@ -36,7 +37,7 @@ pub use orchard_boards::release;
 pub mod tools;
 
 use orchard_boards::catalog::{Board, Catalog};
-use orchard_flow::{Device, DeviceId, Event, Model, Sequence, Support, UsbMode};
+use orchard_flow::{Access, Device, DeviceId, Event, Helper, Model, OsVersion, Routes, Sequence, Start, Support, UsbMode, Version};
 use std::collections::BTreeMap;
 
 /// What the flow needs to know about a board, from the catalog.
@@ -58,7 +59,77 @@ pub fn describe(catalog: &Catalog, board: &Board, ecid: &str) -> Device {
             "experimental" => Support::Experimental,
             _ => Support::Unsupported,
         },
+        os: OsVersion::Unknown,
+        routes: routes_of(catalog, board),
     }
+}
+
+/// The routes that fit a board's chip (routes.toml), for the flow's rules:
+/// the helpers with their iOS versions, and the ways to start it. Read once
+/// per board.
+fn routes_of(catalog: &Catalog, board: &Board) -> Routes {
+    use orchard_boards::routes::{self, Kind};
+    use std::sync::Mutex;
+    static READ: Mutex<BTreeMap<String, Routes>> = Mutex::new(BTreeMap::new());
+    if let Some(known) = READ.lock().expect("routes lock").get(&board.name) {
+        return known.clone();
+    }
+    let read = || -> Option<Routes> {
+        let chip = catalog.chip(board.chip).ok()?;
+        // Board data older than routes.toml: palera1n, as it was.
+        if !routes::present(catalog) {
+            let any = vec![(Version(0, 0, 0), None)];
+            return Some(Routes { access: vec![Access { helper: Helper::Palera1n, versions: any }], boot: vec![Start::Palera1n] });
+        }
+        let all = routes::read(catalog).ok()?;
+        let version = |v: &routes::Version| Version::parse(&v.to_string());
+        let on_chip = |route: &routes::Route| route.fits.iter().filter(|f| f.chips.contains(&chip.soc)).cloned().collect::<Vec<_>>();
+        let access = all
+            .offers(Kind::Access, &chip, None)
+            .into_iter()
+            .filter_map(|offer| {
+                let helper = match offer.route.name.as_str() {
+                    "palera1n" => Helper::Palera1n,
+                    "checkra1n" => Helper::Checkra1n,
+                    "dopamine" => Helper::Dopamine,
+                    _ => return None,
+                };
+                let fits = on_chip(offer.route);
+                if fits.is_empty() {
+                    return None;
+                }
+                let mut versions = Vec::new();
+                for fit in &fits {
+                    // No versions named: any.
+                    if fit.ios.is_empty() {
+                        versions.push((Version(0, 0, 0), None));
+                    }
+                    for range in &fit.ios {
+                        versions.push((version(&range.first)?, match &range.last {
+                            Some(last) => Some(version(last)?),
+                            None => None,
+                        }));
+                    }
+                }
+                Some(Access { helper, versions })
+            })
+            .collect();
+        let boot = all
+            .offers(Kind::Boot, &chip, None)
+            .into_iter()
+            .filter(|offer| !offer.route.named && !on_chip(offer.route).is_empty())
+            .filter_map(|offer| match offer.route.name.as_str() {
+                "palera1n" => Some(Start::Palera1n),
+                "checkra1n" => Some(Start::Checkra1n),
+                "ibss" => Some(Start::Ibss),
+                _ => None,
+            })
+            .collect();
+        Some(Routes { access, boot })
+    };
+    let routes = read().unwrap_or_default();
+    READ.lock().expect("routes lock").insert(board.name.clone(), routes.clone());
+    routes
 }
 
 /// The drawing and DFU sequence for an Apple product type, by its family and
@@ -71,8 +142,10 @@ pub fn layout(product: &str) -> (Model, Sequence) {
     };
     if let Some(g) = generation("iPhone") {
         return match (g, product) {
-            (_, "iPhone10,3" | "iPhone10,6") => (Model::IphoneNoHome, Sequence::VolumeSequence),
-            (10.., _) => (Model::IphoneHome, Sequence::VolumeSequence),
+            // iPhone SE (2nd and 3rd generation): the last with a Home button.
+            (_, "iPhone12,8" | "iPhone14,6") => (Model::IphoneHome, Sequence::VolumeSequence),
+            (_, "iPhone10,3" | "iPhone10,6") | (11.., _) => (Model::IphoneNoHome, Sequence::VolumeSequence),
+            (10, _) => (Model::IphoneHome, Sequence::VolumeSequence),
             (9, _) => (Model::IphoneHome, Sequence::VolumeDownSide),
             _ => (Model::IphoneHome, Sequence::HomePower),
         };
@@ -113,6 +186,8 @@ pub struct Seen {
 /// ECID, are left out.
 pub fn identify(catalog: &Catalog, usb: &orchard_usb::Device) -> Option<Seen> {
     let mode = match usb.mode {
+        // The boot ROM says when something entered it already.
+        orchard_usb::Mode::Dfu if usb.identity.pwned.is_some() => UsbMode::PwnedDfu,
         orchard_usb::Mode::Dfu => UsbMode::Dfu,
         orchard_usb::Mode::Recovery => UsbMode::Recovery,
         _ => return None,
@@ -130,6 +205,8 @@ pub fn identify(catalog: &Catalog, usb: &orchard_usb::Device) -> Option<Seen> {
             model: Model::IpadHome,
             sequence: Sequence::HomePower,
             support: Support::Unsupported,
+            os: OsVersion::Unknown,
+            routes: Routes::default(),
         },
     };
     Some(Seen { device, mode })
@@ -146,7 +223,10 @@ pub fn ecid_key(ecid: &str) -> String {
 fn orchard_mode(usb: &orchard_usb::Device) -> Option<UsbMode> {
     match (usb.mode, usb.system) {
         (orchard_usb::Mode::Linux, Some(orchard_usb::System::Install)) => Some(UsbMode::Install),
-        (orchard_usb::Mode::Linux, Some(orchard_usb::System::Installed)) => Some(UsbMode::Installed),
+        // Any other Linux of ours: "Linux is running".
+        (orchard_usb::Mode::Linux, _) => Some(UsbMode::Installed),
+        (orchard_usb::Mode::Pongo, _) => Some(UsbMode::Pongo),
+        (orchard_usb::Mode::M1n1, _) => Some(UsbMode::M1n1),
         _ => None,
     }
 }
@@ -179,6 +259,12 @@ impl Watcher {
     /// addresses it by.
     pub fn normal_device(&self, id: &DeviceId) -> Option<&orchard_usb::Device> {
         self.normal.get(id)
+    }
+
+    /// The UDID of `id` while it runs iPadOS: what usbmuxd and lockdown
+    /// know it by.
+    pub fn udid(&self, id: &DeviceId) -> Option<String> {
+        self.normal.get(id).and_then(|usb| usb.identity.udid.clone())
     }
 
     /// Notes what a device running iPadOS said about itself (its model and,
@@ -314,10 +400,25 @@ impl Watcher {
                     }
                     now.push(Seen { device: device.clone(), mode });
                 }
+            } else if let Some(mode @ (UsbMode::Pongo | UsbMode::M1n1)) = orchard_mode(usb) {
+                // A loader names no device: it is the one last seen at this
+                // port, where the cable still is.
+                let at_port = self.locations.iter().find(|(_, at)| **at == usb.location).map(|(id, _)| id.clone());
+                if let Some(device) = at_port.and_then(|id| self.known.get(&id)) {
+                    now.push(Seen { device: device.clone(), mode });
+                }
             }
         }
         for usb in normal {
-            if let Some(device) = self.normal_owner(catalog, usb, listing, &now) {
+            if let Some(mut device) = self.normal_owner(catalog, usb, listing, &now) {
+                // Only a device running iOS says which version it runs.
+                let told = usb.identity.udid.as_deref().and_then(|u| self.told.get(u)).and_then(|t| t.version.as_deref()).and_then(Version::parse);
+                if let Some(version) = told {
+                    device.os = OsVersion::Exact(version);
+                    if let Some(known) = self.known.get_mut(&device.id) {
+                        known.os = device.os;
+                    }
+                }
                 self.locations.insert(device.id.clone(), usb.location.clone());
                 self.normal.insert(device.id.clone(), usb.clone());
                 now.push(Seen { device, mode: UsbMode::Normal });
@@ -404,6 +505,8 @@ mod tests {
                 model: Model::IpadHome,
                 sequence: Sequence::HomePower,
                 support: Support::Supported,
+                os: OsVersion::Unknown,
+                routes: Routes::default(),
             },
             mode,
         }
@@ -463,6 +566,8 @@ mod tests {
         assert_eq!(layout("iPhone9,3"), (Model::IphoneHome, Sequence::VolumeDownSide));
         assert_eq!(layout("iPhone10,4"), (Model::IphoneHome, Sequence::VolumeSequence));
         assert_eq!(layout("iPhone10,6"), (Model::IphoneNoHome, Sequence::VolumeSequence));
+        assert_eq!(layout("iPhone11,8"), (Model::IphoneNoHome, Sequence::VolumeSequence));
+        assert_eq!(layout("iPhone12,8"), (Model::IphoneHome, Sequence::VolumeSequence));
     }
 
     #[test]

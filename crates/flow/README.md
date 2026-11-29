@@ -8,7 +8,7 @@ update(state, event) -> (state, effects)
 view(state)          -> device + screen
 ```
 
-- **Events** come from the user (Continue, a tab, a size), from USB (a device
+- **Events** come from the user (Continue, an answer, a size), from USB (a device
   attached or detached, in which mode) and from work in progress (iPadOS is up,
   a split finished, the install environment answered).
 - **Effects** are names of work for the app to start: boot iPadOS with the
@@ -25,13 +25,15 @@ a test in `src/tests.rs`.
 These are deliberate. A change that needs one of them is a change to this list
 first.
 
-- **palera1n only.** Two chains: DFU → palera1n → iPadOS with the overlay
-  (split the storage), and DFU → palera1n → Pongo → m1n1 (install, launch). No
-  other boot path and no abstraction over chains.
+- **No route knowledge.** Which helper gets our app into iOS (palera1n,
+  checkra1n, Dopamine) and what starts a device from DFU mode (palera1n,
+  checkra1n, iBSS) come with the device, from orchard's `routes.toml`. The
+  rules in `src/rules.rs` choose among them; no chip or version is named here,
+  and the work itself is the runtime's.
 - **No command or transaction framework.** The split and the install are each
   one fixed sequence with their own resume rule.
-- **One device at a time.** Several devices in DFU is a screen that asks to
-  unplug the others, not a device picker.
+- **One device at a time.** Several devices connected is a screen that asks
+  to unplug the others, not a device picker.
 - **One layout.** iPadOS plus one Omarchy A part. Everything outside iPadOS
   belongs to Omarchy A and is overwritten after an explicit warning.
 - **No exploit or chain code here.** This crate names the work; the app's

@@ -73,7 +73,24 @@ fn start_ios(executor: &Executor) -> Result<String> {
     let (pin, release) = crate::flags::checkra1n_pin().ok_or_else(|| Error::new(Code::NotFound, "checkra1n publishes no build for this computer"))?;
     let checkra1n = executor.palera1n(pin, release)?;
     let (log, log_path) = executor.log_file("checkra1n")?;
-    let mut child = Command::new(&checkra1n).arg("--cli").stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log).spawn()?;
+    let mut command = Command::new(&checkra1n);
+    // -v: it says when the device drops off after the exploit, which the
+    // USB port reset goes by.
+    command.args(["--cli", "-v"]).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
+    // Resolved while the device is in DFU mode: its node goes away after.
+    let reset_off = crate::flags::port_reset().is_some_and(|w| w.is_zero());
+    let in_dfu: Vec<_> = orchard_usb::list().map(|all| all.into_iter().filter(|d| d.mode == orchard_usb::Mode::Dfu).collect()).unwrap_or_default();
+    let replug = match in_dfu.as_slice() {
+        [device] if !reset_off => crate::replug::port_control(&device.location, Path::new("/sys/bus/usb/devices")).map(|c| crate::replug::Watcher::start(log_path.clone(), c)),
+        _ => None,
+    };
+    // "Keep CPU cores busy": checkra1n on a core of its own, the others
+    // busy, as for every tool that enters through DFU mode.
+    let busy = crate::busy::plan().map(|(core, others)| {
+        crate::busy::pin(&mut command, core);
+        crate::busy::Busy::start(&others)
+    });
+    let mut child = command.spawn()?;
     let until = Instant::now() + BOOT;
     let outcome = loop {
         std::thread::sleep(Duration::from_secs(3));
@@ -93,6 +110,12 @@ fn start_ios(executor: &Executor) -> Result<String> {
     };
     let _ = child.kill();
     let _ = child.wait();
+    if let Some(busy) = busy {
+        busy.finish();
+    }
+    if let Some(replug) = replug {
+        replug.finish();
+    }
     outcome
 }
 
@@ -279,6 +302,51 @@ fn finish(ssh: &Ssh) -> Result<Left> {
         // SSH itself failed, or no answer in time.
         Some(255) | None => Ok(Left::Unanswered),
         Some(_) => Err(fail(format!("Removing the app failed on the device: {}", removed.stderr.trim()))),
+    }
+}
+
+/// The installer's companion on a device checkra1n started, for the
+/// window's split: its helper alone, in a folder of its own, taken off
+/// again with [`Companion::remove`]. The window shows what the device would.
+pub struct Companion {
+    ssh: Ssh,
+    pub udid: String,
+    /// The token its helper takes.
+    pub token: String,
+}
+
+const COMPANION: &str = "/private/var/OrchardCompanion";
+
+/// Starts iOS on the device in DFU mode with checkra1n and the companion's
+/// `helper` there, taking `token` and saying `system` for what is installed.
+pub fn companion(executor: &Executor, helper: &[u8], token: &str, system: &str) -> Result<Companion> {
+    let udid = start_ios(executor)?;
+    let ssh = Ssh::open(&udid)?;
+    let (program, pidfile) = (format!("{COMPANION}/orchard-companion"), format!("{COMPANION}/helper.pid"));
+    ssh.must(
+        &format!("if [ -f {pidfile} ]; then kill \"$(cat {pidfile})\" 2>/dev/null; fi; rm -rf {COMPANION}; umask 077; mkdir -p {COMPANION}"),
+        "Preparing the helper's folder",
+        None,
+    )?;
+    ssh.put(helper, &program, 0o755)?;
+    // Detached from the connection, as the resize helper is: a device that
+    // sleeps must not take a running split with it.
+    ssh.must(
+        &format!(
+            "cd /; trap '' HUP; {program} --state-dir {COMPANION} --token {token} --system {} </dev/null >{COMPANION}/helper.out 2>&1 & echo $! > {pidfile}",
+            quote(&system.replace(' ', "%20"))
+        ),
+        "Starting the helper",
+        None,
+    )?;
+    Ok(Companion { ssh, udid, token: token.to_owned() })
+}
+
+impl Companion {
+    /// Stops the helper and removes its folder.
+    pub fn remove(&self) -> Result<()> {
+        let pidfile = format!("{COMPANION}/helper.pid");
+        self.ssh.must(&format!("if [ -f {pidfile} ]; then kill \"$(cat {pidfile})\" 2>/dev/null; fi; rm -rf {COMPANION}"), "Removing the helper", None)
     }
 }
 
