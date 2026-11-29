@@ -21,6 +21,7 @@ serde_json.workspace = true
 serde.workspace = true
 plist.workspace = true
 ureq.workspace = true
+rustls.workspace = true
 getrandom = "0.3"
 
 # sha2 0.10 only builds its ARMv8 SHA-2 instruction backend with `asm` (x86

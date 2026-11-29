@@ -375,12 +375,12 @@ impl Engine {
         self.say(&format!("release {} {}", release.name, release.version));
         let receipt = release.board_data.clone().ok_or_else(|| Error::new(Code::Unsupported, "this release ships no board data"))?;
         let data = self.config.cache.join("board-data").join(&receipt.sha256);
-        if !data.join(".complete").is_file() {
+        if !data.join(COMPLETE).is_file() {
             let archive = std::fs::read(download::fetch(&self.config.cache, &receipt, &|| true, &|_| {})?.expect("never paused"))?;
             let partial = data.with_extension("partial");
             let _ = std::fs::remove_dir_all(&partial);
             unpack_board_data(&archive, &partial)?;
-            std::fs::write(partial.join(".complete"), &receipt.sha256)?;
+            std::fs::write(partial.join(COMPLETE), &receipt.sha256)?;
             let _ = std::fs::remove_dir_all(&data);
             std::fs::rename(&partial, &data)?;
         }
@@ -553,10 +553,14 @@ fn firmware_files(dir: &Path) -> Result<Vec<(String, Vec<u8>)>> {
     Ok(out)
 }
 
+/// Marks an unpacked copy of the board data as whole; its name changes with
+/// what is kept (the tethered installer's).
+const COMPLETE: &str = ".complete-2";
+
 /// Unpacks a board data archive (tar.gz) into `dir`: only board data, only
 /// plain relative paths (the tethered installer's rule).
 fn unpack_board_data(archive: &[u8], dir: &Path) -> Result<()> {
-    const KEPT: &[&str] = &["devices/", "chips/", "platforms/", "features.toml"];
+    const KEPT: &[&str] = &["devices/", "chips/", "platforms/", "features.toml", "routes.toml"];
     let mut tar = Vec::new();
     flate2::read::GzDecoder::new(archive).take(256 << 20).read_to_end(&mut tar)?;
     let mut kept = 0;

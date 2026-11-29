@@ -23,6 +23,10 @@ pub const TOOLS: [&str; 10] = [
     "tune2fs",
 ];
 
+/// Static tools a tools directory may hold besides: payloads take them
+/// where they are there.
+pub const OPTIONAL_TOOLS: [&str; 1] = ["sfdisk"];
+
 fn key_of(build: &Build, inputs: &[String]) -> Result<String> {
     let paths: Vec<&str> = inputs.iter().map(String::as_str).collect();
     recipes::key(&build.root, &paths, recipes::IGNORE)

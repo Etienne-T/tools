@@ -27,6 +27,47 @@ pub type Resolved = Option<(Package, PathBuf)>;
 /// A local file's hash as checked, with the size and modification time it had.
 type Checked = (String, u64, Option<std::time::SystemTime>);
 
+/// A tool that starts a device, fetched ahead of its use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tool {
+    Palera1n { two: bool },
+    Checkra1n,
+    /// The iBSS route's way into the boot ROM.
+    Gaster,
+    /// The app the helper app is put into.
+    Dopamine,
+}
+
+/// The tools of the helper and the start in effect in `flow`.
+pub fn tools_of(app: orchard_flow::App, flow: &orchard_flow::Flow) -> Vec<Tool> {
+    use orchard_flow::{Helper, Start};
+    let two = flow.options.palera1n == orchard_flow::Palera1n::Two;
+    let mut tools = Vec::new();
+    let mut add = |tool| {
+        if !tools.contains(&tool) {
+            tools.push(tool);
+        }
+    };
+    if app == orchard_flow::App::Installer {
+        match flow.helper() {
+            Some(Helper::Palera1n) => add(Tool::Palera1n { two }),
+            Some(Helper::Checkra1n) => add(Tool::Checkra1n),
+            Some(Helper::Dopamine) => add(Tool::Dopamine),
+            None => {}
+        }
+    }
+    // Out of pwned DFU mode only iBSS starts; elsewhere what is chosen.
+    let device = flow.state.device();
+    let needs_pwned = device.is_some_and(|d| d.routes.needs_pwned());
+    match device.and_then(|d| orchard_flow::rules::start(&flow.options, d, needs_pwned)) {
+        Some(Start::Palera1n) => add(Tool::Palera1n { two }),
+        Some(Start::Checkra1n) => add(Tool::Checkra1n),
+        Some(Start::Ibss) => add(Tool::Gaster),
+        None => {}
+    }
+    tools
+}
+
 #[derive(Clone)]
 pub struct Executor {
     /// A board data directory given for development (`--data`).
@@ -52,6 +93,8 @@ pub struct Executor {
     /// modification time they had then: hashed once, not before every use
     /// (the root image is 747 MB, about 3 s each time).
     verified: Arc<Mutex<HashMap<PathBuf, Checked>>>,
+    /// The tools the next fetch of them brings (`want`).
+    wanted: Arc<Mutex<Vec<Tool>>>,
     /// A Pongo to use instead of the release's (`--pongo`, testing a build).
     pongo: Option<PathBuf>,
     /// The boot route asked for (`--boot`, else ORCHARD_BOOT).
@@ -78,7 +121,12 @@ impl Executor {
     }
 
     pub fn new(data: Option<&Path>, cache: &Path, events: Sender<Event>) -> Executor {
-        Executor { explicit_data: data.map(Path::to_owned), data: Arc::default(), cache: cache.to_owned(), events, release: Arc::default(), release_arm: Arc::default(), kernel: Arc::default(), index: String::new(), companion: None, overlay: Arc::default(), verified: Arc::default(), pongo: None, boot: crate::flags::boot(), m1n1: None, platform: None, downloads: Arc::default(), tools: Arc::default(), serials: Arc::default() }
+        Executor { explicit_data: data.map(Path::to_owned), data: Arc::default(), cache: cache.to_owned(), events, release: Arc::default(), release_arm: Arc::default(), kernel: Arc::default(), index: String::new(), companion: None, overlay: Arc::default(), verified: Arc::default(), pongo: None, boot: crate::flags::boot(), m1n1: None, platform: None, downloads: Arc::default(), tools: Arc::default(), wanted: Arc::default(), serials: Arc::default() }
+    }
+
+    /// The tools the next `Fetch(Asset::Palera1n)` brings.
+    pub fn want(&self, tools: Vec<Tool>) {
+        *self.wanted.lock().expect("wanted lock") = tools;
     }
 
     /// A device's serial number was seen (iBoot says it in recovery mode).
@@ -146,6 +194,7 @@ impl Executor {
                     None => self.release()?,
                 };
                 self.download(&rel.root_map)?;
+                *ROOT_IMAGE.lock().expect("root image lock") = Some((rel.root.sha256.clone(), 0, rel.root.bytes));
                 self.download(&rel.root).map(drop)
             }
             Asset::PlatformLayer => {
@@ -179,12 +228,36 @@ impl Executor {
                 let store = self.cache.join("store");
                 firmware_build::build(&self.data()?, Some(&store), board, &out, &request).map(drop)
             }
+            // The tools the helper and the start in effect run: each is
+            // also fetched where it is used, so one missing here only
+            // costs its wait there.
             Asset::Palera1n => {
-                // The one that runs (ORCHARD_PALERA1N_BETA=0: v2.4).
-                let (pin, release) = crate::flags::palera1n_pin()
-                    .ok_or_else(|| Error::new(Code::NotFound, "palera1n publishes no build for this computer"))?;
-                // checkra1n is fetched when a start needs it (the checkra1n boot route).
-                self.palera1n(pin, release).map(drop)
+                let wanted = self.wanted.lock().expect("wanted lock").clone();
+                for tool in wanted {
+                    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+                    match tool {
+                        Tool::Palera1n { two } => {
+                            use orchard_flow::assets::{palera1n_2_pin, PALERA1N_2_RELEASE};
+                            // The one that runs: 2.4 when chosen, else the
+                            // environment's (ORCHARD_PALERA1N_BETA=0) or 3.0.
+                            let pinned = if two { palera1n_2_pin(os, arch).map(|p| (p, PALERA1N_2_RELEASE)) } else { crate::flags::palera1n_pin() };
+                            let (pin, release) = pinned.ok_or_else(|| Error::new(Code::NotFound, "palera1n publishes no build for this computer"))?;
+                            self.palera1n(pin, release)?;
+                        }
+                        Tool::Checkra1n => {
+                            if let Some((pin, release)) = crate::flags::checkra1n_pin() {
+                                self.palera1n(pin, release)?;
+                            }
+                        }
+                        Tool::Gaster => {
+                            use orchard_device::host::Connect;
+                            let store = orchard_cache::store::Store::open(Some(&self.cache))?;
+                            orchard_usb::Host.gaster_worker(&store)?;
+                        }
+                        Tool::Dopamine => crate::access_dopamine::fetch(self)?,
+                    }
+                }
+                Ok(())
             }
             Asset::KernelPackage => {
                 let board = need_board()?;
@@ -305,11 +378,13 @@ impl Executor {
     pub fn boot_route(&self, board: &str) -> Result<orchard_boards::routes::Route> {
         use orchard_boards::routes::{self, Kind};
         let catalog = orchard_boards::catalog::Catalog::open(&self.data()?)?;
-        if !routes::present(&catalog) && self.boot.is_none() {
+        if !routes::present(&catalog) && self.boot.is_none() && crate::flags::chosen_boot().is_none() {
             return Ok(routes::Route { name: "palera1n".into(), kind: Kind::Boot, ends: Some("m1n1".into()), named: false, fits: Vec::new(), source: String::new() });
         }
         let chip = catalog.chip(catalog.board(board)?.chip)?;
-        routes::read(&catalog)?.pick(Kind::Boot, &chip, None, self.boot.as_deref()).cloned()
+        // The window's Options, else what the run was started with.
+        let asked = crate::flags::chosen_boot().or_else(|| self.boot.clone());
+        routes::read(&catalog)?.pick(Kind::Boot, &chip, None, asked.as_deref()).cloned()
     }
 
     /// Fails when a boot route was asked for that the data does not have.
@@ -426,14 +501,14 @@ impl Executor {
     /// The release's board data, unpacked under its hash (once).
     fn board_data(&self, receipt: &Receipt) -> Result<PathBuf> {
         let dir = self.cache.join("board-data").join(&receipt.sha256);
-        if dir.join(".complete").is_file() {
+        if dir.join(BOARD_DATA_COMPLETE).is_file() {
             return Ok(dir);
         }
         let archive = std::fs::read(self.download(receipt)?)?;
         let partial = dir.with_extension("partial");
         let _ = std::fs::remove_dir_all(&partial);
         unpack_board_data(&archive, &partial)?;
-        std::fs::write(partial.join(".complete"), &receipt.sha256)?;
+        std::fs::write(partial.join(BOARD_DATA_COMPLETE), &receipt.sha256)?;
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::rename(&partial, &dir)?;
         Ok(dir)
@@ -552,16 +627,26 @@ impl Executor {
             return Ok(path);
         }
         let partial = dir.join(format!("{}.partial", receipt.sha256));
-        let mut file = std::fs::File::create(&partial)?;
+        // What an earlier run got of it is kept and added to; the SHA-256
+        // over the whole file decides at the end, as for a fresh download.
         let mut hash = Sha256::new();
+        let mut offset = resume(&partial, receipt.bytes, &mut hash);
+        let mut file = match offset {
+            0 => std::fs::File::create(&partial)?,
+            _ => std::fs::OpenOptions::new().append(true).open(&partial)?,
+        };
         let mut http = Http::new(&receipt.url, receipt.bytes, TIMEOUT)?;
-        let mut offset = 0u64;
         while offset < receipt.bytes {
             let len = CHUNK.min((receipt.bytes - offset) as usize);
             let chunk = http.fetch(offset, len)?;
             hash.update(&chunk);
             file.write_all(&chunk)?;
             offset += chunk.len() as u64;
+            if let Some((sha, done, _)) = ROOT_IMAGE.lock().expect("root image lock").as_mut() {
+                if *sha == receipt.sha256 {
+                    *done = offset;
+                }
+            }
         }
         file.sync_all()?;
         let actual = hex(&hash.finalize());
@@ -575,8 +660,48 @@ impl Executor {
     }
 }
 
+/// The bytes of an unfinished download that are kept: all of `partial`
+/// while it is shorter than the file, hashed into `hash`. Zero where there
+/// is none or it can't be read; the download then starts over.
+fn resume(partial: &Path, bytes: u64, hash: &mut Sha256) -> u64 {
+    use std::io::Read;
+    let Ok(mut file) = std::fs::File::open(partial) else { return 0 };
+    if !file.metadata().is_ok_and(|m| m.len() > 0 && m.len() < bytes) {
+        return 0;
+    }
+    let mut read = Sha256::new();
+    let mut buffer = vec![0u8; 1 << 20];
+    let mut kept = 0u64;
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => {
+                read.update(&buffer[..n]);
+                kept += n as u64;
+            }
+            Err(_) => return 0,
+        }
+    }
+    *hash = read;
+    kept
+}
+
+/// The system image being downloaded: its SHA-256, the bytes that are in,
+/// and its size.
+static ROOT_IMAGE: std::sync::Mutex<Option<(String, u64, u64)>> = std::sync::Mutex::new(None);
+
+/// How much of the system image is downloaded, in percent, while its
+/// download runs.
+pub fn root_image_percent() -> Option<u8> {
+    let (_, done, total) = ROOT_IMAGE.lock().expect("root image lock").clone()?;
+    (total > 0 && done < total).then(|| (done * 100 / total) as u8)
+}
+
 /// The parts of a board data archive that are board data.
-const BOARD_DATA: &[&str] = &["devices/", "chips/", "platforms/", "features.toml"];
+const BOARD_DATA: &[&str] = &["devices/", "chips/", "platforms/", "features.toml", "routes.toml"];
+/// Marks an unpacked copy as whole. Its name changes with what is kept, so
+/// a copy from before `routes.toml` was kept is unpacked again.
+pub const BOARD_DATA_COMPLETE: &str = ".complete-2";
 
 /// Unpacks a board data archive (tar.gz) into `dir`: only board data, only
 /// plain relative paths.
@@ -698,6 +823,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// An unfinished download is added to: its bytes count and are part
+    /// of the hash. One that is as long as the file, or gone, starts over.
+    #[test]
+    fn an_unfinished_download_is_continued() {
+        let dir = std::env::temp_dir().join(format!("resume-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let partial = dir.join("file.partial");
+        let mut hash = Sha256::new();
+        assert_eq!(resume(&partial, 6, &mut hash), 0);
+        std::fs::write(&partial, b"abc").unwrap();
+        assert_eq!(resume(&partial, 6, &mut hash), 3);
+        hash.update(b"def");
+        assert_eq!(hex(&hash.finalize()), hex(&Sha256::digest(b"abcdef")));
+        std::fs::write(&partial, b"abcdef").unwrap();
+        assert_eq!(resume(&partial, 6, &mut Sha256::new()), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn board_data_unpacks_only_board_data() {
         let dir = std::env::temp_dir().join(format!("board-data-test-{}", std::process::id()));
@@ -706,6 +850,7 @@ mod tests {
             Entry { path: "devices/j71b/device.toml", mode: 0o644, data: b"x" },
             Entry { path: "./chips/t8010.toml", mode: 0o644, data: b"y" },
             Entry { path: "features.toml", mode: 0o644, data: b"z" },
+            Entry { path: "routes.toml", mode: 0o644, data: b"r" },
             Entry { path: "src/orchard/cli.py", mode: 0o644, data: b"no" },
             Entry { path: "devices/../../escape", mode: 0o644, data: b"no" },
         ]);
@@ -713,6 +858,7 @@ mod tests {
         assert!(dir.join("devices/j71b/device.toml").is_file());
         assert!(dir.join("chips/t8010.toml").is_file());
         assert!(dir.join("features.toml").is_file());
+        assert!(dir.join("routes.toml").is_file(), "the routes decide which helpers and starts a device has");
         assert!(!dir.join("src").exists());
         assert!(!dir.parent().unwrap().join("escape").exists());
         let _ = std::fs::remove_dir_all(&dir);

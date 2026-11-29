@@ -1,6 +1,12 @@
 // The companion's root helper: answers the installer over usbmux
 // (PROTOCOL.md) and splits the storage with resize-apfs's engine. It keeps
 // the app informed through a status file; the app never talks to it.
+//
+// It runs in two places. The overlay's launchd job starts it without
+// arguments in a palera1n boot. The app inside Dopamine (App/EmbeddedApp.swift)
+// installs it as a launch daemon with
+//   --state-dir DIR --token HEX --ipc-dir DIR --embedded IDENTIFIER PROCESS
+//   --attempt-file FILE
 import Foundation
 import Darwin
 import ResizeCore
@@ -9,9 +15,25 @@ import NativeSystem
 
 let port: UInt16 = 49720
 let protocolVersion = 1
-let tokenPath = "/cores/binpack/usr/share/orchard-companion/token"
-let statusDirectory = "/var/run/orchard-companion"
-let stateDirectory = "/var/root/Library/OrchardCompanion"
+/// The overlay, which only a palera1n boot has.
+let overlay = "/cores/binpack"
+/// The installer's token as a file (--token-file PATH), by default the overlay's.
+let tokenPath = argument("--token-file") ?? overlay + "/usr/share/orchard-companion/token"
+/// --state-dir DIR holds the status file and the log (helper.log, where the launch
+/// daemon sends the helper's output). The app inside Dopamine names a folder on the data
+/// partition: iOS empties /var/run after the screen restart that starts the helper.
+let stateDirectory = argument("--state-dir")
+let statusDirectory = stateDirectory ?? "/var/run/orchard-companion"
+let logPath = stateDirectory.map { $0 + "/helper.log" } ?? "/cores/orchard-companion.log"
+/// The engine's journal of the split.
+let journalDirectory = "/var/root/Library/OrchardCompanion"
+/// --embedded IDENTIFIER PROCESS: the helper serves the app inside Dopamine, known by its
+/// bundle identifier and the name of its process.
+let embedded: (identifier: String, process: String)? = {
+    let args = CommandLine.arguments
+    guard let index = args.firstIndex(of: "--embedded"), index + 2 < args.count else { return nil }
+    return (args[index + 1], args[index + 2])
+}()
 let maxLine = 1 << 20
 
 @_silgen_name("oc_ecid") func oc_ecid(_ out: UnsafeMutablePointer<UInt64>) -> Int32
@@ -19,9 +41,10 @@ let maxLine = 1 << 20
 @_silgen_name("oc_springboard_launch") func oc_springboard_launch(_ bundleID: UnsafePointer<CChar>) -> Int32
 @_silgen_name("oc_restart") func oc_restart() -> Int32
 
-let bundleID = "org.orchardlinux.companion"
-let appPath = "/cores/binpack/Applications/palera1nLoader.app"
-let uicache = "/cores/binpack/usr/bin/uicache"
+/// The overlay's app, which the helper registers with iPadOS itself.
+let overlayBundleID = "org.orchardlinux.companion"
+let appPath = overlay + "/Applications/palera1nLoader.app"
+let uicache = overlay + "/usr/bin/uicache"
 let started = Date()
 /// When the helper started; operations before it belong to an earlier boot.
 let helperStarted = started
@@ -33,19 +56,29 @@ func log(_ message: String) {
     fflush(stdout)
 }
 
-/// Gets the app onto the screen without the user looking for it: registers
-/// it with iPadOS as early as iPadOS takes it (palera1n's daemon does the
-/// same, possibly later), then opens it until its process runs.
+/// Gets the app onto the screen without the user looking for it: opens it
+/// until its process runs. The overlay's app it first registers with iPadOS, as
+/// early as iPadOS takes it (palera1n's daemon does the same, possibly later);
+/// the app inside Dopamine is an installed app already.
 final class Launcher: @unchecked Sendable {
     private let lock = NSLock()
-    private var wanted = true
+    /// Inside Dopamine the app is opened after a screen restart it asked for itself:
+    /// the note of its attempt to get access (--attempt-file) is there then. Another
+    /// app's restart, with both installed, leaves this one closed.
+    private var wanted: Bool = {
+        let args = CommandLine.arguments
+        guard embedded != nil, let index = args.firstIndex(of: "--attempt-file"), index + 1 < args.count else { return true }
+        return FileManager.default.fileExists(atPath: args[index + 1])
+    }()
+    private let bundleID = embedded?.identifier ?? overlayBundleID
+    private let process = embedded?.process ?? "OrchardCompanion"
 
     /// Open the app again (when the computer connects, for 2.7).
     func want() { lock.lock(); wanted = true; lock.unlock() }
 
     func run() {
         Thread.detachNewThread { [self] in
-            var registered = false, lastRegister = Date.distantPast
+            var registered = embedded != nil, lastRegister = Date.distantPast
             while true {
                 Thread.sleep(forTimeInterval: 1)
                 lock.lock(); let open = wanted; lock.unlock()
@@ -61,7 +94,7 @@ final class Launcher: @unchecked Sendable {
                     continue
                 }
                 guard open else { continue }
-                if oc_running("OrchardCompanion") != 0 {
+                if oc_running(process) != 0 {
                     log("app running")
                     lock.lock(); wanted = false; lock.unlock()
                     continue
@@ -125,8 +158,13 @@ func constantTimeEqual(_ lhs: String, _ rhs: String) -> Bool {
     return zip(a, b).reduce(UInt8(0)) { $0 | ($1.0 ^ $1.1) } == 0
 }
 
-/// The system the installer installs, from the overlay (the iPad app's words).
+/// The system the installer installs (the iPad app's words): `--system NAME`
+/// with %20 for each space, where arguments are split on spaces; else the
+/// file next to the token's.
 let systemName: String = {
+    if let name = argument("--system")?.replacingOccurrences(of: "%20", with: " "), !name.isEmpty {
+        return name
+    }
     let path = (tokenPath as NSString).deletingLastPathComponent + "/system"
     let name = (try? String(contentsOfFile: path, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     return name.isEmpty ? "the system" : name
@@ -203,15 +241,21 @@ final class Server: @unchecked Sendable {
         return fresh
     }
 
+    /// Held locked for as long as the helper runs: one helper owns the journal.
+    private let lockFD: Int32
+
     init() throws {
         guard geteuid() == 0 else { throw ResizeError("The companion helper must run as root.") }
-        let raw = try String(contentsOfFile: tokenPath, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard raw.count == 64, raw.allSatisfy(\.isHexDigit) else { throw ResizeError("The overlay's token is missing or malformed.") }
+        // --token HEX, else the token's file.
+        let raw = try argument("--token") ?? String(contentsOfFile: tokenPath, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard raw.count == 64, raw.allSatisfy(\.isHexDigit) else { throw ResizeError("The installer's token is missing or malformed.") }
         token = raw.lowercased()
-        try FileManager.default.createDirectory(atPath: stateDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try FileManager.default.createDirectory(atPath: journalDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        lockFD = open(journalDirectory + "/helper.lock", O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard lockFD >= 0, flock(lockFD, LOCK_EX | LOCK_NB) == 0 else { throw ResizeError("Another companion helper owns the operation journal.") }
         try FileManager.default.createDirectory(atPath: statusDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
         let source = DeviceSource(path: "/dev/disk0", fixtureSectorSize: nil, writesEnabled: true)
-        engine = try DeviceEngine(source: source, directory: URL(fileURLWithPath: stateDirectory),
+        engine = try DeviceEngine(source: source, directory: URL(fileURLWithPath: journalDirectory),
                                   executable: URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL.path)
     }
 
@@ -249,6 +293,14 @@ final class Server: @unchecked Sendable {
         }
         guard bound == 0, listen(listener, 4) == 0 else { throw ResizeError("Cannot listen on 127.0.0.1:\(port).") }
         log("listening on 127.0.0.1:\(port)")
+        // The app inside Dopamine takes this file as the sign that its helper serves
+        // (resize-apfs's Access/StorageAccess.swift). It holds nothing: the app never connects.
+        if let ipc = argument("--ipc-dir") {
+            try FileManager.default.createDirectory(atPath: ipc, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            guard FileManager.default.createFile(atPath: ipc + "/client.token", contents: nil, attributes: [.posixPermissions: 0o600]) else {
+                throw ResizeError("Cannot write \(ipc)/client.token.")
+            }
+        }
         // Connections on their own threads; the main thread stays free for
         // the status loop above (a main-actor task).
         Thread.detachNewThread { [self] in
@@ -315,7 +367,7 @@ final class Server: @unchecked Sendable {
                 switch name {
                 case "ping": reply(fd, ok: [:])
                 case "restart":
-                    // The installer quit: back to normal iPadOS (palera1n's own reboot).
+                    // The installer quit: back to normal iPadOS.
                     guard engine.idleForRestart else { throw ResizeError("The storage is being split; restart later.") }
                     reply(fd, ok: [:])
                     log("restarting for the installer")
@@ -326,7 +378,7 @@ final class Server: @unchecked Sendable {
                     }
                 case "log":
                     // The helper's own log (timings from boot to the app), its last 64 KiB.
-                    let data = FileManager.default.contents(atPath: "/cores/orchard-companion.log") ?? Data()
+                    let data = FileManager.default.contents(atPath: logPath) ?? Data()
                     reply(fd, ok: ["text": String(decoding: data.suffix(65536), as: UTF8.self)])
                 case "snapshot": try reply(fd, okJSON: latestSnapshot())
                 case "split":
@@ -419,6 +471,24 @@ do {
         close(gate)
         try DeviceWorker.runFile(URL(fileURLWithPath: job))
         exit(0)
+    }
+    guard embedded != nil || !CommandLine.arguments.contains("--embedded") else {
+        throw ResizeError("--embedded needs the app's identifier and process name.")
+    }
+    // What an earlier start left says nothing about this one.
+    if let stateDirectory { unlink(stateDirectory + "/status.json") }
+    if let ipc = argument("--ipc-dir") { unlink(ipc + "/client.token") }
+    if embedded != nil {
+        // A palera1n boot brings its own companion, which serves the same port.
+        if FileManager.default.fileExists(atPath: overlay) {
+            log("idle: this boot has the overlay's companion")
+            while FileManager.default.fileExists(atPath: overlay) { Thread.sleep(forTimeInterval: 10) }
+        }
+        // Nothing here works before the first unlock since the device started:
+        // the journal's files and the app both need it.
+        FirstUnlock.wait(log: log)
+        // That app asks for no terminal password, so Dopamine's default one must not stay.
+        Thread.detachNewThread { TerminalPassword.replaceDefault(log: log) }
     }
     try Server().run()
 } catch {

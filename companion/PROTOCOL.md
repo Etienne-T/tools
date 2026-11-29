@@ -1,7 +1,42 @@
 # Companion protocol
 
-How the installer on the computer talks to the companion's helper on an
-iPad booted into iPadOS with the companion overlay. Version 1.
+How the installer on the computer talks to the companion's helper on a
+device running iOS or iPadOS. Version 1.
+
+The helper runs in one of two ways, with the same protocol:
+
+- **Overlay**: a palera1n boot with the companion overlay starts it from the
+  overlay (`/cores/binpack`), without arguments.
+- **Inside Dopamine**: the companion's app, installed inside the Dopamine app
+  without DFU, gets storage access and installs the helper as the launch
+  daemon `org.orchardlinux.companion.embedded`
+  (`/var/jb/usr/libexec/orchard-companion/orchard-companion`), started with
+  the screen restart that follows. It serves once the device was unlocked
+  since boot, and stays idle in a palera1n boot, which has the overlay's
+  helper on the same port.
+
+| | Overlay | Inside Dopamine |
+| --- | --- | --- |
+| Token | `/cores/binpack/usr/share/orchard-companion/token` | the helper's `--token` argument |
+| Log | `/cores/orchard-companion.log` | `/private/var/OrchardCompanion/helper.log` |
+| Status file | `/var/run/orchard-companion/status.json` | `/private/var/OrchardCompanion/status.json` |
+
+The helper's arguments choose these: `--token HEX` or `--token-file PATH` for
+the token, `--system NAME` for the system's name in the app's words (`%20` for
+a space), and `--state-dir DIR` for the folder with `status.json` and
+`helper.log`. Inside Dopamine the daemon runs
+
+```
+orchard-companion --state-dir /private/var/OrchardCompanion --token HEX
+    --ipc-dir /private/var/OrchardCompanion/run --embedded IDENTIFIER PROCESS
+```
+
+`--embedded` names the app to open (its bundle identifier and process name). `--attempt-file FILE`
+is the app's note of an attempt to get access: the helper opens the app when it starts
+only while that note is there, so a screen restart another app asked for leaves this
+one closed.
+In `--ipc-dir` the helper makes the empty file `client.token` once it listens,
+which tells the app that its helper serves.
 
 ## Transport
 
@@ -15,10 +50,13 @@ The installer sends one request and reads its answer before the next.
 
 ## Authentication
 
-The overlay carries a 32-byte secret the installer made for this boot,
-readable by root only (`/cores/binpack/usr/share/orchard-companion/token`, 64
-hex digits). The first request must be `hello` with it; anything else, or a
-wrong token, closes the connection.
+The installer makes a 32-byte secret (64 hex digits) and gives it to the
+helper. The overlay carries it as a file readable by root only
+(`/cores/binpack/usr/share/orchard-companion/token`), made for this boot.
+For the app inside Dopamine the installer writes the line `--token HEX` into
+the app's `helper-arguments.txt` before signing it; the app passes it on as
+the helper's arguments. The first request must be `hello` with the token;
+anything else, or a wrong token, closes the connection.
 
 ## Requests
 
@@ -47,8 +85,8 @@ Answers are `{"ok": …}` or `{"error": {"message": "…"}}`.
   approved erasing on the split screen. It must name exactly all of them;
   the split removes their GPT entries in its verified GPT write, so it
   always leaves iPadOS and free space after it (resize-apfs's plan).
-- `log` → `{"text": "…"}`: the last 64 KiB of the helper's log
-  (`/cores/orchard-companion.log`), with seconds since the helper started.
+- `log` → `{"text": "…"}`: the last 64 KiB of the helper's log (see the
+  table above), with seconds since the helper started.
   The installer saves it after connecting, to see where the time between
   boot and the app goes.
 - `ping` → `{}`. The installer pings at least every 2 seconds; the app shows
@@ -56,12 +94,13 @@ Answers are `{"ok": …}` or `{"error": {"message": "…"}}`.
 
 ## Status for the app
 
-The helper writes `/var/run/orchard-companion/status.json` (root's, mode
-0644) whenever something changes and every second while connected:
+The helper writes its status file (`status.json`, see the table above;
+root's, mode 0644) whenever something changes and every second:
 
 ```json
 {"host": true, "phase": "idle", "started": null, "message": null}
 ```
 
 `phase` is `idle`, `splitting`, `done` or `failed`; `started` is when the
-split began (Unix seconds). The app only reads this file.
+split began (Unix seconds). The app only reads this file; inside Dopamine it
+reads it as root, since the folder is outside the app's sandbox.

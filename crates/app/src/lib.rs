@@ -215,6 +215,10 @@ impl Tween {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum DialogKind {
     Skip,
+    /// "Why sign in with an Apple ID?" (7.2).
+    WhySignIn,
+    /// The Options (2.4, 10.3).
+    Options,
     Trouble,
     Erase,
     /// palera1n waits for the cable to be replugged at the device.
@@ -304,6 +308,12 @@ pub struct Installer {
     pub copied_at: Option<Instant>,
     /// The account form's fields (3.2): password, repeat, PIN, repeat.
     pub inputs: Option<[gpui::Entity<input::TextInput>; 4]>,
+    /// The Apple sign-in's fields (7.1): the Apple ID and its password; and
+    /// the code's (7.4). Each exists while its screen shows.
+    pub sign_in: Option<[gpui::Entity<input::TextInput>; 2]>,
+    pub sign_in_code: Option<gpui::Entity<input::TextInput>>,
+    /// "Why is this necessary?" is open (7.2).
+    pub why_sign_in: bool,
     /// The account user the release creates.
     pub username: SharedString,
     /// The storage layout last shown, for the screens after the split.
@@ -314,6 +324,11 @@ pub struct Installer {
     pub drag: Option<Drag>,
     /// The trouble dialog (1.5) is open.
     pub trouble: bool,
+    /// The Options dialog is open, for the helper or for the start.
+    pub options_open: Option<orchard_flow::rules::OptionsFor>,
+    /// In the Options: the greyed choice the pointer is on, and the list that is open.
+    pub options_tip: Option<usize>,
+    pub options_menu: Option<u8>,
     /// The SSH explanation (3.2i) is open.
     pub ssh_info: bool,
     /// SSH was allowed for this install: 3.5 shows how to sign in.
@@ -331,6 +346,8 @@ pub struct Installer {
     refocus: bool,
     /// The account form just opened: its password field is to take focus.
     focus_password: bool,
+    /// The sign-in's first field is to take focus (its form just opened).
+    focus_sign_in: bool,
     /// Whether a dialog showed last frame, to move focus into a new one.
     dialog_was: bool,
     /// The open dialog's default choice.
@@ -470,6 +487,58 @@ impl Installer {
         }
     }
 
+    /// The Apple sign-in (7.1) and its code (7.4): the fields exist while
+    /// their screen shows, and what is typed goes to the flow.
+    fn sync_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let field = |cx: &mut Context<Self>, mask| {
+            let input = cx.new(|cx| input::TextInput::new(cx, "", mask, None));
+            cx.observe(&input, |_, _, cx| cx.notify()).detach();
+            input
+        };
+        match &self.flow.state {
+            orchard_flow::State::HelperSignIn { apple_id, password, .. } => {
+                self.sign_in_code = None;
+                if self.sign_in.is_none() {
+                    self.sign_in = Some([field(cx, false), field(cx, true)]);
+                    self.focus_sign_in = true;
+                }
+                let typed: Vec<String> = self.sign_in.as_ref().unwrap().iter().map(|i| i.read(cx).text().to_string()).collect();
+                if typed[0] != *apple_id || typed[1] != *password {
+                    self.send(Event::EditSignIn { apple_id: typed[0].clone(), password: typed[1].clone() });
+                }
+            }
+            orchard_flow::State::HelperCode { code, .. } => {
+                self.sign_in = None;
+                if self.sign_in_code.is_none() {
+                    self.sign_in_code = Some(field(cx, false));
+                    self.focus_sign_in = true;
+                }
+                let typed = self.sign_in_code.as_ref().unwrap().read(cx).text().to_string();
+                if typed != *code {
+                    self.send(Event::EditCode(typed));
+                }
+            }
+            _ => {
+                self.sign_in = None;
+                self.sign_in_code = None;
+                self.why_sign_in = false;
+                self.focus_sign_in = false;
+            }
+        }
+        // The first field takes focus as the form opens, as the account
+        // form's does (asked again until it holds).
+        let first = self.sign_in.as_ref().map(|f| f[0].clone()).or_else(|| self.sign_in_code.clone());
+        if let Some(first) = first.filter(|_| self.focus_sign_in && !screens::dialog_open(self)) {
+            let focus = gpui::Focusable::focus_handle(first.read(cx), cx);
+            if focus.is_focused(window) {
+                self.focus_sign_in = false;
+            } else {
+                window.focus(&focus);
+                window.request_animation_frame();
+            }
+        }
+    }
+
     /// Notes what changed since the last frame.
     fn track(&mut self, device: DeviceView, kind: ScreenKind) {
         // A dialog belongs to the screen beneath it: opening or closing it
@@ -493,6 +562,7 @@ impl Installer {
             self.refocus = true;
             // A new screen closes the trouble dialog; focus starts afresh.
             self.trouble = false;
+            self.options_open = None;
             self.ssh_info = false;
             self.details_info = false;
             self.guide = None;
@@ -596,8 +666,25 @@ impl Installer {
             || self.progress.progress() < 1.
             || self.dialog_fade.progress() < 1.
             || matches!(self.flow.state, orchard_flow::State::Splitting { .. })
+            // The waiting line's spinner, where no device is drawn: nothing
+            // connected, and a device that is to be restarted normally.
+            || (!self.flow.welcome && (self.flow.refusing() || self.waiting_line()))
             // Waiting to show the replug hint.
             || (self.companion_lost_at.is_some() && !self.link_stuck())
+    }
+
+    /// Whether the screen shows "Looking for a device…" or "Waiting for
+    /// iPadOS…".
+    fn waiting_line(&self) -> bool {
+        match &self.flow.state {
+            // The cable art's waves too.
+            orchard_flow::State::Connect | orchard_flow::State::Several { .. } => true,
+            orchard_flow::State::Found { device, mode, restart, .. } => {
+                let view = orchard_flow::rules::found(self.app, &self.flow.options, device, *mode, *restart);
+                !view.can_continue && view.next != orchard_flow::rules::Next::VersionUnsupported
+            }
+            _ => false,
+        }
     }
 
     /// The text column's slide and fade after a change of screen.
@@ -696,6 +783,7 @@ impl Installer {
             window.focus(&self.root_focus);
         }
         self.sync_account(window, cx);
+        self.sync_sign_in(window, cx);
         self.slider_ring = keyboard() && self.slider_focus.is_focused(window);
         match &self.flow.state {
             orchard_flow::State::ChooseSplit { omarchy_gb, .. } => {
@@ -738,10 +826,9 @@ impl Installer {
             self.dialog_was = dialog;
             // The text fields draw themselves: redraw them so they join (or
             // leave) the Tab order with the dialog.
-            if let Some(inputs) = &self.inputs {
-                for input in inputs {
-                    input.update(cx, |_, cx| cx.notify());
-                }
+            let fields = self.inputs.iter().flatten().chain(self.sign_in.iter().flatten()).chain(self.sign_in_code.iter()).cloned().collect::<Vec<_>>();
+            for input in fields {
+                input.update(cx, |_, cx| cx.notify());
             }
             if dialog {
                 // Opening: remember what had focus; the dialog itself takes it,
@@ -891,6 +978,8 @@ fn options(app: Kind) -> Options {
     options.local = value("--local");
     options.companion = value("--companion");
     options.pongo = value("--pongo");
+    // A local m1n1 in place of the published one (the Mach-O build for iBSS).
+    options.m1n1 = value("--m1n1");
     // Device actions (palera1n, splitting, installing): always in a release
     // build; a debug build only with --live.
     options.live = args.iter().any(|a| a == "--live") || !cfg!(debug_assertions);
@@ -902,6 +991,17 @@ pub static STAMP: std::sync::OnceLock<Option<orchard_runtime::stamp::Stamp>> = s
 
 /// Runs the window for this program until it quits.
 pub fn run(app: Kind) {
+    // As ssh's ProxyCommand (the checkra1n helper's session): the cable's
+    // connection on this program's input and output, and nothing else.
+    let args: Vec<String> = std::env::args().collect();
+    if let [_, command, port, udid] = args.as_slice() {
+        if command == "usbmux-proxy" {
+            if let Ok(port) = port.parse() {
+                let _ = orchard_runtime::usbmux::proxy(port, udid);
+            }
+            std::process::exit(0);
+        }
+    }
     if std::env::args().any(|a| a == "--version") {
         println!("{}", env!("CARGO_PKG_VERSION"));
         return;
@@ -1015,9 +1115,14 @@ pub fn run(app: Kind) {
                     }
                 })
                 .detach();
+                // The installer's window opens with Welcome.
+                if !launcher {
+                    let _ = handle.events.send(Event::Welcome);
+                }
                 Installer {
                     app: if launcher { orchard_flow::App::Launcher } else { orchard_flow::App::Installer },
-                    flow: Flow::new(),
+                    // Welcome from the first frame, before the driver's answer.
+                    flow: Flow { welcome: !launcher, ..Flow::new() },
                     events: handle.events.clone(),
                     started: Instant::now(),
                     title: title.clone(),
@@ -1035,11 +1140,17 @@ pub fn run(app: Kind) {
                     details_info: false,
                     copied_at: None,
                     inputs: None,
+                    sign_in: None,
+                    sign_in_code: None,
+                    why_sign_in: false,
                     username: username.clone(),
                     layout: None,
                     since: Instant::now(),
                     drag: None,
                     trouble: false,
+                    options_open: None,
+                    options_tip: None,
+                    options_menu: None,
                     ssh_info: false,
                     ssh_chosen: false,
                     progress: Tween::new(0., 900.),
@@ -1048,6 +1159,7 @@ pub fn run(app: Kind) {
                     slider_ring: false,
                     refocus: false,
                     focus_password: false,
+                    focus_sign_in: false,
                     dialog_was: false,
                     dialog_focus: cx.focus_handle().tab_stop(true).tab_index(0),
                     focus_before_dialog: None,
@@ -1096,6 +1208,8 @@ mod tests {
             model: Model::IpadHome,
             sequence: Sequence::HomePower,
             support: Support::Supported,
+            os: orchard_flow::OsVersion::Unknown,
+            routes: orchard_flow::Routes::default(),
         };
         let installing = |percent| State::Installing { device: device.clone(), percent, link: Link::Up, streamed: false, step: None };
         let starting = State::Starting { device: device.clone(), title: "System".into() };

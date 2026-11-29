@@ -142,9 +142,14 @@ pub struct Identity {
 impl Identity {
     /// From the serial number of a device in normal mode: its UDID. A12 and
     /// later chips' UDIDs are `CCCCCCCC-EEEEEEEEEEEEEEEE`, chip and ECID;
-    /// older ones are a hash and tell nothing more.
+    /// older ones are a hash and tell nothing more. On USB the newer form
+    /// comes without its hyphen (24 characters); usbmuxd and lockdown know
+    /// the device by the form with it.
     pub fn from_udid(serial: &str) -> Identity {
-        let udid = serial.trim().to_ascii_lowercase();
+        let mut udid = serial.trim().to_ascii_lowercase();
+        if udid.len() == 24 && udid.bytes().all(|b| b.is_ascii_hexdigit()) {
+            udid.insert(8, '-');
+        }
         let mut id = Identity::default();
         if !(udid.len() == 25 || udid.len() == 40) || !udid.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
             return id;
@@ -208,6 +213,9 @@ mod tests {
         assert_eq!(classify(0x05ac, 0x12ab), Some((Mode::Normal, None)));
         let new = Identity::from_udid("00008020-001A2B3C4D5E6F7A");
         assert_eq!((new.chip.as_deref(), new.ecid.as_deref()), (Some("8020"), Some("001a2b3c4d5e6f7a")));
+        // As the device's USB serial number has it: no hyphen.
+        let usb = Identity::from_udid("00008020001A2B3C4D5E6F7A");
+        assert_eq!((usb.ecid.as_deref(), usb.udid.as_deref()), (Some("001a2b3c4d5e6f7a"), Some("00008020-001a2b3c4d5e6f7a")));
         let old = Identity::from_udid("0123456789abcdef0123456789abcdef01234567");
         assert_eq!((old.ecid, old.udid.as_deref()), (None, Some("0123456789abcdef0123456789abcdef01234567")));
         assert_eq!(Identity::from_udid("not a udid").udid, None);

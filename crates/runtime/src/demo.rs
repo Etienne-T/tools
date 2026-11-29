@@ -3,7 +3,7 @@
 //! device. It answers the flow's effects with the events a real run would
 //! send, after realistic pauses.
 use crate::driver::Observer;
-use orchard_flow::{step, App, Device, DeviceId, Effect, Event, Flow, Layout, Model, Partition, Sequence, Support, UsbMode};
+use orchard_flow::{step, Access, App, Device, DeviceId, Effect, Event, Flow, Helper, Layout, Model, OsVersion, Partition, Routes, Sequence, Start, Support, UsbMode, Version};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -15,28 +15,59 @@ fn ipad() -> Device {
         model: Model::IpadHome,
         sequence: Sequence::HomePower,
         support: Support::Supported,
+        os: OsVersion::Unknown,
+        // An A10, as routes.toml has it.
+        routes: Routes {
+            access: vec![
+                Access { helper: Helper::Palera1n, versions: vec![(Version(15, 0, 0), None)] },
+                Access { helper: Helper::Checkra1n, versions: vec![(Version(12, 0, 0), Some(Version(14, 8, 1)))] },
+                Access { helper: Helper::Dopamine, versions: vec![(Version(15, 0, 0), Some(Version(18, 7, 1))), (Version(26, 0, 0), Some(Version(26, 0, 1)))] },
+            ],
+            boot: vec![Start::Palera1n, Start::Checkra1n, Start::Ibss],
+        },
     }
 }
 
+/// The iPad as it is seen in a mode: it tells its version only in iPadOS.
+fn seen(mode: UsbMode) -> Device {
+    let os = if mode == UsbMode::Normal { OsVersion::Exact(Version(16, 5, 0)) } else { OsVersion::Unknown };
+    Device { os, ..ipad() }
+}
+
 fn attached(mode: UsbMode) -> Event {
-    Event::Attached { device: ipad(), mode }
+    Event::Attached { device: seen(mode), mode }
+}
+
+/// The split ran in this demo: it erased what was after iPadOS.
+static SPLIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// An earlier system after iPadOS, which a split or an install erases.
+fn earlier_system(gb: u32) -> Vec<Partition> {
+    vec![
+        Partition { name: "BOOT".into(), filesystem: "FAT32".into(), gb: 1 },
+        Partition { name: "omarchy-a".into(), filesystem: "ext4".into(), gb: gb.saturating_sub(1) },
+    ]
 }
 
 /// What iPadOS reports before the split: 128 GB, 41 GB used.
+/// ORCHARD_DEMO_EXISTING=1: an earlier system of 32 GB is there, so the
+/// split asks before it erases it.
 fn ipados_layout() -> Layout {
+    if std::env::var_os("ORCHARD_DEMO_EXISTING").is_some() && !SPLIT.load(std::sync::atomic::Ordering::Relaxed) {
+        return Layout { total_gb: 128, ipados_gb: 96, ipados_used_gb: 41, outside: earlier_system(32), outside_bytes: 0 };
+    }
     Layout { total_gb: 128, ipados_gb: 128, ipados_used_gb: 41, outside: Vec::new(), outside_bytes: 0 }
 }
 
-/// What the install system reports after the split.
+/// What the install system reports: empty space after a split, which asked
+/// about erasing by itself; the earlier system where the split was skipped,
+/// so the install asks.
 fn env_layout(omarchy_gb: u32) -> Layout {
     Layout {
         total_gb: 128,
         ipados_gb: 128 - omarchy_gb,
         ipados_used_gb: 41,
-        outside: vec![
-            Partition { name: "BOOT".into(), filesystem: "FAT32".into(), gb: 1 },
-            Partition { name: "omarchy-a".into(), filesystem: "ext4".into(), gb: omarchy_gb.saturating_sub(1) },
-        ],
+        outside: if SPLIT.load(std::sync::atomic::Ordering::Relaxed) { Vec::new() } else { earlier_system(omarchy_gb) },
         outside_bytes: 0,
     }
 }
@@ -48,22 +79,25 @@ pub fn run(app: App, mut observer: impl Observer, input: Receiver<Event>, _event
     let at = |secs: f32| Instant::now() + Duration::from_secs_f32(secs);
     let mut flow = Flow::new();
     let mut omarchy_gb = 32;
-    // The opening: plugged in running iPadOS, then the DFU combination.
-    // ORCHARD_DEMO_UNPLUGGED=1: nothing is connected at first, to see the
-    // steps for a device nobody has seen yet.
-    // ORCHARD_DEMO_RECOVERY=1: plugged in in recovery mode, for the guided
-    // run into DFU mode; =again: its first attempt comes back in recovery.
+    // The opening: plugged in running iPadOS.
+    // ORCHARD_DEMO_UNPLUGGED=1: nothing is connected at first.
+    // ORCHARD_DEMO_RECOVERY=1: plugged in in recovery mode; =again: the
+    // first run into DFU mode comes back in recovery.
+    // ORCHARD_DEMO_MODE=dfu|pwned|pongo|linux: found in that mode.
+    // ORCHARD_DEMO_SIGNIN=1: the helper app (Dopamine in the Options) asks
+    // for an Apple sign-in first.
     let recovery = std::env::var("ORCHARD_DEMO_RECOVERY").ok();
     let mut recovery_fails = recovery.as_deref() == Some("again");
-    if std::env::var_os("ORCHARD_DEMO_UNPLUGGED").is_some() {
-        due.push((at(9.), attached(UsbMode::Dfu)));
-    } else if recovery.is_some() {
-        due.push((at(1.5), attached(UsbMode::Recovery)));
-    } else {
-        due.push((at(1.5), attached(UsbMode::Normal)));
-        due.push((at(4.), Event::Detached { id: ipad().id }));
-        due.push((at(6.), attached(UsbMode::Dfu)));
-    }
+    let opening = match std::env::var("ORCHARD_DEMO_MODE").ok().as_deref() {
+        Some("dfu") => UsbMode::Dfu,
+        Some("pwned") => UsbMode::PwnedDfu,
+        Some("pongo") => UsbMode::Pongo,
+        Some("linux") => UsbMode::Installed,
+        _ if recovery.is_some() => UsbMode::Recovery,
+        _ => UsbMode::Normal,
+    };
+    let wait = if std::env::var_os("ORCHARD_DEMO_UNPLUGGED").is_some() { 9. } else { 1.5 };
+    due.push((at(wait), attached(opening)));
     let mut feed = |flow: Flow, event: Event, due: &mut Vec<(Instant, Event)>, omarchy_gb: &mut u32| -> Flow {
         let (next, effects) = step(app, flow, event);
         observer.stepped(&next);
@@ -77,6 +111,23 @@ pub fn run(app: App, mut observer: impl Observer, input: Receiver<Event>, _event
                     let mode = if std::mem::take(&mut recovery_fails) { UsbMode::Recovery } else { UsbMode::Dfu };
                     due.push((at(7.), attached(mode)));
                 }
+                // Into recovery mode: off USB, then there.
+                Effect::EnterRecovery(_) => {
+                    due.push((at(0.6), Event::Detached { id: ipad().id }));
+                    due.push((at(4.), attached(UsbMode::Recovery)));
+                }
+                Effect::InstallHelper(_) | Effect::InstallHelperAgain(_) => {
+                    static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                    if std::env::var_os("ORCHARD_DEMO_SIGNIN").is_some() && !ASKED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        due.push((at(1.), Event::HelperNeedsSignIn));
+                    } else {
+                        due.push((at(4.), Event::HelperInstalled));
+                        // The user's taps on the device, then the helper app answers.
+                        due.push((at(12.), Event::IpadosReady { layout: ipados_layout() }));
+                    }
+                }
+                Effect::SignIn { .. } => due.push((at(1.5), Event::SignInNeedsCode)),
+                Effect::SubmitCode(_) => due.push((at(1.5), Event::SignedIn)),
                 Effect::BootIpadosWithOverlay(_) => {
                     // ORCHARD_DEMO_STALL=1: palera1n stalls after checkm8 until "replugged".
                     if std::env::var_os("ORCHARD_DEMO_STALL").is_some() {
@@ -106,6 +157,7 @@ pub fn run(app: App, mut observer: impl Observer, input: Receiver<Event>, _event
                         due.push((at(1.), Event::SplitRefused("The requested size exceeds the contiguous space available after APFS.".into())));
                         due.push((at(2.), Event::IpadosReady { layout: ipados_layout() }));
                     } else {
+                        SPLIT.store(true, std::sync::atomic::Ordering::Relaxed);
                         due.push((at(8.), Event::SplitFinished { ok: true }));
                     }
                 }
@@ -150,11 +202,12 @@ pub fn run(app: App, mut observer: impl Observer, input: Receiver<Event>, _event
                 _ => {}
             }
         }
-        // "DFU mode again" (3.1): the iPad comes back in DFU after a moment.
-        let again = matches!(next.state, orchard_flow::State::DfuAgain { .. });
-        if again && next.state.recovery().is_none() && !due.iter().any(|(_, e)| matches!(e, Event::Attached { .. })) {
-            due.push((at(3.), Event::Detached { id: ipad().id }));
-            due.push((at(3.5), attached(if recovery.is_some() { UsbMode::Recovery } else { UsbMode::Dfu })));
+        // A round that begins in the install system: the user restarts the
+        // device, and iPadOS comes up.
+        let waits = matches!(next.state, orchard_flow::State::DfuAgain { seen: Some(mode), recovery: None, .. } if orchard_flow::rules::user_restarts(mode));
+        if waits && !due.iter().any(|(_, e)| matches!(e, Event::Attached { .. })) {
+            due.push((at(4.), Event::Detached { id: ipad().id }));
+            due.push((at(8.), attached(UsbMode::Normal)));
         }
         observer.changed(&next);
         next

@@ -1,0 +1,274 @@
+//! What follows from the facts: which helper and which way of starting fit
+//! a device, which one is taken, and what the Found screen and the Options
+//! offer. Each rule is here once; the reducer and the screens both ask it.
+//!
+//! Where a route works is the device's own data ([`Routes`], from orchard's
+//! `routes.toml`): nothing here names a chip or a version.
+use crate::{Access, App, Device, Helper, OsVersion, Routes, Start, Support, UsbMode, Version};
+
+/// Whether the installer can't take a device out of this mode by itself:
+/// the user restarts it.
+pub fn user_restarts(mode: UsbMode) -> bool {
+    matches!(mode, UsbMode::Install | UsbMode::Installed | UsbMode::Pongo | UsbMode::M1n1)
+}
+
+/// iOS and iPadOS 15.0: what the version question asks about.
+const FIFTEEN: Version = Version(15, 0, 0);
+
+/// Whether a helper works on a device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fit {
+    Yes,
+    /// The chip fits and the version may: it is checked once iOS runs.
+    Later,
+    No,
+}
+
+/// The Palera1n release a start uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Palera1n {
+    /// 3.0 beta 4.
+    #[default]
+    Three,
+    /// 2.4.
+    Two,
+}
+
+/// What the user chose in the Options; `None` leaves a choice to the rules.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Options {
+    pub helper: Option<Helper>,
+    pub start: Option<Start>,
+    pub palera1n: Palera1n,
+    /// Seconds after which a device that dropped off USB has its port reset;
+    /// None: never. Linux only.
+    pub port_reset: Option<u8>,
+    /// Linux only.
+    pub busy_cpu: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options { helper: None, start: None, palera1n: Palera1n::Three, port_reset: Some(10), busy_cpu: false }
+    }
+}
+
+/// The choices "Reset USB port after" offers: palera1n gives up after 20 s,
+/// so a longer wait leaves the reset no time to work.
+pub const PORT_RESETS: [Option<u8>; 4] = [None, Some(5), Some(10), Some(15)];
+
+impl Access {
+    fn fit(&self, os: OsVersion) -> Fit {
+        let within = |v: Version, (from, to): &(Version, Option<Version>)| v >= *from && to.is_none_or(|to| v <= to);
+        match os {
+            OsVersion::Exact(v) => {
+                if self.versions.iter().any(|r| within(v, r)) {
+                    Fit::Yes
+                } else {
+                    Fit::No
+                }
+            }
+            // "12 to 14": every route that reaches below 15.
+            OsVersion::Below15 => {
+                if self.versions.iter().any(|(from, _)| *from < FIFTEEN) {
+                    Fit::Yes
+                } else {
+                    Fit::No
+                }
+            }
+            // "15 or later" (also what an unanswered question stands at): a
+            // route open at the top takes any of them; one with an end needs
+            // the exact version.
+            OsVersion::AtLeast15 | OsVersion::Unknown => {
+                let reaching: Vec<_> = self.versions.iter().filter(|(_, to)| to.is_none_or(|to| to >= FIFTEEN)).collect();
+                match reaching.as_slice() {
+                    [] => Fit::No,
+                    ranges if ranges.iter().any(|(_, to)| to.is_none()) => Fit::Yes,
+                    _ => Fit::Later,
+                }
+            }
+        }
+    }
+}
+
+impl Routes {
+    /// Whether the installer gets the device from DFU mode into a loader by
+    /// itself. Where it doesn't, the user brings the device into pwned DFU
+    /// mode with a board of their own.
+    pub fn needs_pwned(&self) -> bool {
+        !self.boot.is_empty() && !self.boot.iter().any(|s| matches!(s, Start::Palera1n | Start::Checkra1n))
+    }
+}
+
+/// Whether `helper` works on `device`, by its chip and what is known of its
+/// version.
+pub fn helper_fit(device: &Device, helper: Helper) -> Fit {
+    device.routes.access.iter().find(|a| a.helper == helper).map_or(Fit::No, |a| a.fit(device.os))
+}
+
+/// The helper taken when none is chosen: the first that fits, in the data's
+/// order; else the first that may.
+pub fn default_helper(device: &Device) -> Option<Helper> {
+    let fits = |want: Fit| device.routes.access.iter().find(|a| a.fit(device.os) == want).map(|a| a.helper);
+    fits(Fit::Yes).or_else(|| fits(Fit::Later))
+}
+
+/// The helper a start of the split uses: the chosen one where it works.
+pub fn helper(options: &Options, device: &Device) -> Option<Helper> {
+    options.helper.filter(|h| helper_fit(device, *h) != Fit::No).or_else(|| default_helper(device))
+}
+
+/// Whether `start` gets `device` going; from pwned DFU mode only iBSS does.
+pub fn start_fits(device: &Device, start: Start, pwned: bool) -> bool {
+    device.routes.boot.contains(&start) && (!pwned || start == Start::Ibss)
+}
+
+/// The way a start of the install system or of an installed system goes.
+pub fn start(options: &Options, device: &Device, pwned: bool) -> Option<Start> {
+    options
+        .start
+        .filter(|s| start_fits(device, *s, pwned))
+        .or_else(|| device.routes.boot.iter().copied().find(|s| start_fits(device, *s, pwned)))
+}
+
+/// What the Found screen says comes next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Next {
+    /// "Your iPad restarts and the installer walks you through the next
+    /// steps to split the storage…"
+    RoomAfterRestart,
+    /// "The installer starts a helper app on your iPad to split the storage…"
+    RoomWithHelperApp,
+    /// In recovery mode: "The installer walks you through the next steps…"
+    RoomGuided,
+    /// In DFU mode: "The installer starts your iPad to split the storage…"
+    RoomFromDfu,
+    /// In pwned DFU mode: "Next, install…"
+    Install,
+    /// The launcher: "Next, start the installed system".
+    StartSystem,
+    /// "Next, restart it normally", with the model's buttons.
+    RestartNormally,
+    /// "Linux is running. To install again, shut down Linux and start your
+    /// iPad normally."
+    LinuxRunning,
+    /// No helper works on this version: "This iOS version isn't supported yet".
+    VersionUnsupported,
+}
+
+/// Which Options a screen opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptionsFor {
+    /// "Start the resize helper with".
+    Helper,
+    /// "Start Omarchy with".
+    Start,
+}
+
+/// The Found screen for a device in a mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FoundView {
+    pub next: Next,
+    /// "Which iPadOS is on it?"
+    pub version_question: bool,
+    /// "Starting Omarchy on this iPhone needs usbliter8".
+    pub board_notice: bool,
+    /// The experimental badge and its caveat line.
+    pub experimental: bool,
+    pub can_continue: bool,
+    pub can_skip: bool,
+    /// "Make room first", in pwned DFU mode.
+    pub can_make_room: bool,
+    pub options: Option<OptionsFor>,
+}
+
+/// `restart`: the user was asked to restart the device normally (for a
+/// helper that needs iOS running, from a mode the installer can't leave).
+pub fn found(app: App, options: &Options, device: &Device, mode: UsbMode, restart: bool) -> FoundView {
+    let needs_pwned = device.routes.needs_pwned();
+    let exact = matches!(device.os, OsVersion::Exact(_));
+    let waiting = |next| FoundView {
+        next,
+        version_question: false,
+        board_notice: needs_pwned && mode != UsbMode::PwnedDfu && next == Next::RestartNormally,
+        experimental: device.support == Support::Experimental,
+        can_continue: false,
+        can_skip: false,
+        can_make_room: false,
+        options: None,
+    };
+    let acting = |next, kind| FoundView { next, can_continue: true, options: Some(kind), board_notice: needs_pwned && mode != UsbMode::PwnedDfu, ..waiting(next) };
+    if restart {
+        return waiting(Next::RestartNormally);
+    }
+    match mode {
+        UsbMode::Installed | UsbMode::Install => waiting(Next::LinuxRunning),
+        UsbMode::Pongo | UsbMode::M1n1 => waiting(Next::RestartNormally),
+        // Nothing of ours starts from plain DFU mode here.
+        UsbMode::Dfu if needs_pwned => waiting(Next::RestartNormally),
+        UsbMode::PwnedDfu if app == App::Launcher => acting(Next::StartSystem, OptionsFor::Start),
+        UsbMode::PwnedDfu => FoundView { can_make_room: true, ..acting(Next::Install, OptionsFor::Start) },
+        _ if app == App::Launcher => acting(Next::StartSystem, OptionsFor::Start),
+        mode => {
+            let Some(helper) = helper(options, device) else { return waiting(Next::VersionUnsupported) };
+            let next = match (mode, helper) {
+                (UsbMode::Normal, Helper::Dopamine) => Next::RoomWithHelperApp,
+                (UsbMode::Normal, _) => Next::RoomAfterRestart,
+                (UsbMode::Recovery, _) => Next::RoomGuided,
+                _ => Next::RoomFromDfu,
+            };
+            FoundView { version_question: !exact && matches!(mode, UsbMode::Dfu | UsbMode::Recovery), can_skip: true, ..acting(next, OptionsFor::Helper) }
+        }
+    }
+}
+
+/// One choice in a row of the Options.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Choice<T> {
+    pub value: T,
+    pub selected: bool,
+    /// False: greyed, with "Not available for [model]".
+    pub available: bool,
+}
+
+/// The Options dialog. Rows never go away: one that doesn't apply is
+/// disabled where it stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OptionsView {
+    pub helpers: Vec<Choice<Helper>>,
+    pub starts: Vec<Choice<Start>>,
+    pub palera1n_enabled: bool,
+    /// False on macOS: the row is not there.
+    pub port_reset_shown: bool,
+    pub port_reset_enabled: bool,
+    pub busy_cpu_shown: bool,
+    pub busy_cpu_enabled: bool,
+}
+
+/// `pwned`: the device is in pwned DFU mode now. `linux`: this computer.
+pub fn options(kind: OptionsFor, options: &Options, device: &Device, pwned: bool, linux: bool) -> OptionsView {
+    let taken_helper = helper(options, device);
+    let taken_start = start(options, device, pwned);
+    let helpers = [Helper::Dopamine, Helper::Palera1n, Helper::Checkra1n]
+        .into_iter()
+        .map(|h| Choice { value: h, selected: taken_helper == Some(h), available: helper_fit(device, h) != Fit::No })
+        .collect();
+    let starts = [Start::Palera1n, Start::Checkra1n, Start::Ibss]
+        .into_iter()
+        .map(|s| Choice { value: s, selected: taken_start == Some(s), available: start_fits(device, s, pwned) })
+        .collect();
+    let (palera1n, through_dfu) = match kind {
+        OptionsFor::Helper => (taken_helper == Some(Helper::Palera1n), matches!(taken_helper, Some(Helper::Palera1n | Helper::Checkra1n))),
+        OptionsFor::Start => (taken_start == Some(Start::Palera1n), taken_start.is_some()),
+    };
+    OptionsView {
+        helpers,
+        starts,
+        palera1n_enabled: palera1n,
+        port_reset_shown: linux,
+        // Both Linux rows go with every tool through DFU mode.
+        port_reset_enabled: through_dfu,
+        busy_cpu_shown: linux,
+        busy_cpu_enabled: through_dfu,
+    }
+}

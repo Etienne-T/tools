@@ -4,7 +4,7 @@
 orchard launch
 ```
 
-starts a system installed on the device, from DFU mode, as Orchard (the
+starts a system installed on the connected device, as Orchard (the
 launcher) does. The device is taken to m1n1, which reads the boot entries on
 the device's own boot partition and starts one.
 
@@ -23,8 +23,10 @@ the device's own boot partition and starts one.
 The run ends when the start command is out; the system continues on the
 device by itself.
 
-Waiting for DFU mode, naming one device, the boards it works on and how the
-device is entered are the same as for [install](install.md#waiting-for-dfu-mode):
+Finding the device, DFU mode, naming one device, the boards it works on and
+how the device is entered are the same as for
+[install](install.md#finding-the-device), with `--palera1n-version` and
+`--port-reset`:
 `--boot ROUTE`, with `--ibss`, `--palera1n` and `--checkra1n` as its short
 forms here, where a route can only mean the boot route.
 That includes the guided run from recovery mode in a terminal, and the

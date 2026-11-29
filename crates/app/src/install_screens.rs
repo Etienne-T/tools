@@ -2,7 +2,7 @@
 //! dialog (1.5), the split (2.x) and the install (3.x), as the .pen file
 //! designs them. Copy is the approved copy, verbatim; the few lines the
 //! designs don't cover are marked.
-use crate::screens::{column, connected_steps, icon, paragraph, pressable, primary, secondary, steps, steps_natural, title, trouble_link, Part, Step};
+use crate::screens::{column, icon, paragraph, pressable, primary, secondary, steps_natural, title, trouble_link, Part, Step};
 use crate::theme::*;
 use crate::Installer;
 use gpui::{div, linear_color_stop, linear_gradient, prelude::*, px, Context, Div, FontWeight, MouseButton, SharedString};
@@ -542,7 +542,7 @@ fn split_done(layout: Option<&Layout>, omarchy_gb: u32, cx: &mut Context<Install
             .flex_col()
             .gap(px(10.))
             .child(heading(format!("Next, install {}", sys())))
-            .child(paragraph(orchard_flow::for_device("Put your iPad into DFU mode once more, the same way as before."))),
+            .child(paragraph(orchard_flow::for_device(&format!("Your iPad restarts and the installer walks you through the next steps to install {}.", sys())))),
     )
     .child(actions().child(primary("continue", "Continue", 18., 9., Event::Continue, cx)))
 }
@@ -561,13 +561,35 @@ pub fn replug_dialog() -> Div {
         )
 }
 
-/// 2.1a: palera1n is starting the iPad; from the second attempt on, which one.
-fn starting_ipad(installer: &mut Installer, cx: &mut Context<Installer>) -> Div {
+/// Row 6: the device is being started, for the helper (with palera1n's or
+/// checkra1n's Details) or out of recovery mode. `slow`: well past the
+/// usual time, with the way out.
+fn starting_ipad(installer: &mut Installer, slow: bool, details: bool, cx: &mut Context<Installer>) -> Div {
+    const STEPS: &[Step] = &[
+        Step { parts: &[Part::Text("Leave it connected")], duration: None },
+        Step { parts: &[Part::Text("Unlock your iPad when the Lock Screen appears")], duration: None },
+    ];
     let attempt = installer.flow.start_attempt;
-    column()
-        .child(header(orchard_flow::for_device("Starting your iPad"), orchard_flow::for_device("This takes about a minute. The window moves on when iPadOS is coming up."), TITLE))
-        .children(attempt_line(attempt))
-        .child(crate::details::details(installer, cx))
+    let mut panel = div().w_full().flex().flex_col().gap(px(16.));
+    if slow {
+        panel = panel.child(
+            div().w_full().text_size(px(13.)).line_height(px(19.)).text_color(c(AMBER)).child(orchard_flow::for_device(
+                "Your iPad hasn't answered yet. If it shows the Lock Screen or Home Screen and nothing happens, start over.",
+            )),
+        );
+    } else {
+        panel = panel.children(attempt_line(attempt));
+    }
+    let mut column = column()
+        .child(header(orchard_flow::for_device("Starting your iPad"), "This takes about a minute. This window moves on as soon as it's ready.", TITLE))
+        .child(panel.child(steps_natural(STEPS)));
+    if slow {
+        column = column.child(actions().child(secondary("start-over", "Start over", 16., 9., Event::Retry, cx)));
+    }
+    if details {
+        column = column.child(crate::details::details(installer, cx));
+    }
+    column
 }
 
 /// "Attempt 3. …" while the exploit is tried again (2.1a, 3.2, the launcher).
@@ -581,64 +603,192 @@ pub(crate) fn attempt_line(attempt: u32) -> Option<Div> {
     })
 }
 
-/// 2.1: waiting for iPadOS with the companion; `slow` once it is well past
-/// the usual time (draft copy).
-fn waiting_for_ipados(slow: bool, cx: &mut Context<Installer>) -> Div {
-    const STEPS: &[Step] = &[
-        Step { parts: &[Part::Text("Unlock your iPad when the Lock Screen appears")], duration: None },
-        Step {
-            parts: &[Part::Text("Leave it connected. It can take a minute to be ready, even if nothing seems to happen.")],
-            duration: None,
-        },
-    ];
-    column()
-        .child(header(orchard_flow::for_device("Waiting for your iPad"), orchard_flow::for_device("It should now be starting iPadOS. This window moves on as soon as it's ready."), TITLE))
-        .child(steps_natural(STEPS))
-        .children(slow.then(|| {
-            actions()
-                .child(secondary("start-over", "Start over", 16., 9., Event::Retry, cx))
-                .child(div().ml(px(16.)).flex_1().min_w(px(0.)).text_size(px(13.)).line_height(px(19.)).text_color(c(AMBER)).child(
-                    orchard_flow::for_device("Your iPad hasn't answered yet. If it shows the Lock Screen or Home Screen and nothing happens, start over in DFU mode."),
-                ))
-        }))
-}
-
-/// 3.1: DFU mode again, saying why (3.1r after a start that didn't work).
-fn dfu_again(installer: &mut Installer, why: orchard_flow::Again, run: Option<orchard_flow::recovery::Run>, sequence: orchard_flow::Sequence, rows: f32, cx: &mut Context<Installer>) -> Div {
-    let app = installer.app;
+/// Rows 5 and 10: a round into DFU mode. The steps are up from the start;
+/// they wait for Start once the device is in recovery mode.
+fn dfu_again(installer: &mut Installer, device: &orchard_flow::Device, why: orchard_flow::Again, run: Option<orchard_flow::recovery::Run>, seen: Option<orchard_flow::UsbMode>, cx: &mut Context<Installer>) -> Div {
+    use orchard_flow::recovery::{Phase, Run};
+    use orchard_flow::{Again, UsbMode};
+    // Why the start didn't work, in the tool's words (every real error shows).
     let problem = installer.flow.start_problem.clone();
-    let problem = problem.as_deref();
-    use orchard_flow::Again;
-    let (title, subtitle) = match why {
-        Again::Install => ("Put your iPad in DFU mode again".to_owned(), format!("{} installs from DFU mode. Same buttons as before.", sys())),
-        Again::Retry | Again::RetryPrepare => (
-            "Starting your iPad didn't work".to_owned(),
-            format!("Put it in DFU mode again, the same way as before. {} then tries again.", orchard_flow::app_name(app)),
-        ),
-        Again::Split => (
-            "Put your iPad in DFU mode again".to_owned(),
-            format!("The installer then starts your iPad to split the storage between iPadOS and {}. Same buttons as before.", sys()),
-        ),
-        Again::CheckSplit => (
-            "Put your iPad in DFU mode again".to_owned(),
-            "Your iPad restarted while the storage was being split. In DFU mode the installer can check it. Same buttons as before.".to_owned(),
-        ),
-    };
-    // Why the start didn't work, in palera1n's words (every real error shows).
     let reason = problem.filter(|_| matches!(why, Again::Retry | Again::RetryPrepare)).map(|p| {
-        let mut text = orchard_flow::for_device(p).to_owned();
+        let mut text = orchard_flow::for_device(&p).to_owned();
         if let Some(first) = text.get(..1) {
             text = first.to_uppercase() + &text[1..];
         }
-        div().text_size(px(13.)).line_height(px(19.)).text_color(c(MUTED)).child(text)
+        div().w_full().text_size(px(13.)).line_height(px(19.)).text_color(c(AMBER)).child(orchard_flow::for_device(&format!("Starting your iPad didn't work. {text}")))
     });
-    let header = header(orchard_flow::for_device(&title), orchard_flow::for_device(&subtitle).to_owned(), TITLE);
-    // In recovery mode: the guided run in place of the steps (its header stays).
-    if let Some(run) = run {
-        let header = crate::recovery_screen::dim_while_running(header, &run);
-        return column().child(header).children(reason).children(crate::recovery_screen::body(installer, &run, cx));
+    // Locked, or not trusted yet: the installer keeps asking it meanwhile.
+    let reason = reason.or_else(|| {
+        installer.flow.enter_problem.as_ref().map(|_| {
+            div().w_full().text_size(px(13.)).line_height(px(19.)).text_color(c(AMBER)).child(orchard_flow::for_device("Unlock your iPad and tap Trust, so the installer can restart it."))
+        })
+    });
+    // Where the installer can't restart the device, the user does.
+    let stuck = run.is_none() && seen.is_some_and(orchard_flow::rules::user_restarts);
+    let reason = if stuck {
+        let steps = crate::screens::restart_steps(device);
+        Some(div().w_full().text_size(px(13.)).line_height(px(19.)).text_color(c(AMBER)).child(orchard_flow::for_device(&format!(
+            "Restart your iPad normally first: {steps}. The installer goes on by itself."
+        ))))
+    } else {
+        reason
+    };
+    // On a Mac the Finder offers to update or restore a device in recovery
+    // mode (5.14): said for the whole round, unless another line stands.
+    let reason = reason.or_else(|| {
+        (cfg!(target_os = "macos") && seen != Some(UsbMode::Dfu)).then(|| {
+            div().w_full().text_size(px(13.)).line_height(px(19.)).text_color(c(AMBER)).child(orchard_flow::for_device("Your Mac may ask to update or restore your iPad. Click Cancel there."))
+        })
+    });
+    let at = match (&run, seen) {
+        (Some(_), _) | (_, Some(UsbMode::Recovery)) => "recovery mode",
+        (_, Some(UsbMode::Dfu)) => "DFU mode",
+        (_, Some(UsbMode::PwnedDfu)) => "pwned DFU mode",
+        (_, Some(UsbMode::Pongo)) => "PongoOS",
+        (_, Some(UsbMode::M1n1)) => "m1n1",
+        (_, Some(UsbMode::Install | UsbMode::Installed)) => "Linux",
+        _ => "restarting",
+    };
+    // On its way into recovery mode the steps can be read, not started.
+    let waits = run.is_none() && seen != Some(UsbMode::Dfu);
+    let shown = run.unwrap_or(Run { device: device.clone(), phase: Phase::ready() });
+    let header = crate::recovery_screen::dim_while_running(crate::screens::dfu_header(device, at), &shown);
+    // How the start goes is chosen before it: the helper's for the split,
+    // the system's otherwise.
+    let options = if why.installs() || installer.app == orchard_flow::App::Launcher { orchard_flow::rules::OptionsFor::Start } else { orchard_flow::rules::OptionsFor::Helper };
+    column().child(header).children(reason).children(crate::recovery_screen::body(installer, &shown, waits, Some(options), cx))
+}
+
+/// 10.4, 10.5: the user brings the device into pwned DFU mode with a board.
+fn wait_pwned(device: &orchard_flow::Device, failed: u32, restarting: bool, cx: &mut Context<Installer>) -> Div {
+    const STEPS: &[Step] = &[Step { parts: &[Part::Text("Use your usbliter8 board. This window moves on by itself.")], duration: None }];
+    let head = div()
+        .flex()
+        .flex_col()
+        .gap(px(12.))
+        .w_full()
+        .child(crate::screens::title(orchard_flow::for_device("Put your iPad in pwned DFU mode")))
+        .child(div().text_size(px(15.)).text_color(c(SUBTITLE)).child(device.name.clone()));
+    let mut panel = div().w_full().flex().flex_col().gap(px(16.));
+    if failed > 0 {
+        panel = panel.child(
+            div().w_full().text_size(px(13.)).line_height(px(19.)).text_color(c(AMBER)).child(orchard_flow::for_device("That didn't work. Your iPad started iPadOS again. Try again with your usbliter8 board.")),
+        );
     }
-    column().child(header).children(reason).child(steps(connected_steps(sequence), rows)).child(trouble_link(cx))
+    // Out of the helper's iOS first: a board doesn't take it from there.
+    if restarting {
+        panel = panel.child(div().w_full().text_size(px(13.)).line_height(px(19.)).text_color(c(AMBER)).child(orchard_flow::for_device("Your iPad restarts normally first. Wait for it, then use your board.")));
+    }
+    column().child(head).child(panel.child(steps_natural(STEPS))).child(trouble_link(cx))
+}
+
+/// 7.6: the helper app is signed and installed.
+fn helper_installing(installer: &mut Installer, cx: &mut Context<Installer>) -> Div {
+    const STEPS: &[Step] = &[
+        Step { parts: &[Part::Text("Leave it connected")], duration: None },
+        Step { parts: &[Part::Text("Keep your iPad unlocked")], duration: None },
+    ];
+    column()
+        .child(header("Installing the helper app", "This takes about a minute. This window moves on as soon as it's ready.", TITLE))
+        .child(steps_natural(STEPS))
+        .child(crate::details::details(installer, cx))
+}
+
+/// 7.1 to 7.5: the Apple sign-in and its code. `problem`: Apple's answer
+/// to the last try.
+fn helper_sign_in(installer: &Installer, code: bool, problem: Option<&str>, busy: bool, cx: &mut Context<Installer>) -> Div {
+    let subtitle = if code {
+        "Enter the code Apple sent to your devices."
+    } else {
+        orchard_flow::for_device("Your iPad only accepts the helper app when it's signed with an Apple ID. Your sign-in goes only to Apple.")
+    };
+    let mut head = header("Sign in with your Apple ID", subtitle, TITLE);
+    if let Some(problem) = problem {
+        head = head.child(div().w_full().text_size(px(13.)).line_height(px(19.)).text_color(c(AMBER)).child(problem.to_owned()));
+    }
+    let row = |label: &'static str, value: gpui::AnyElement, first: bool| {
+        let mut r = div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(12.))
+            .px(px(16.))
+            .py(px(12.))
+            .child(div().w(px(130.)).flex_none().text_size(px(14.)).text_color(c(TEXT)).child(label))
+            .child(div().flex_1().child(value));
+        if !first {
+            r = r.border_t_1().border_color(c(PANEL_LINE));
+        }
+        r
+    };
+    let mut form = div().w_full().flex().flex_col().bg(c(PANEL)).border_1().border_color(c(PANEL_LINE));
+    let mut ready = false;
+    if code {
+        if let Some(field) = installer.sign_in_code.clone() {
+            ready = !field.read(cx).text().is_empty();
+            form = form.child(row("Verification code", field.into_any_element(), true));
+        }
+    } else if let Some([apple_id, password]) = installer.sign_in.clone() {
+        ready = !apple_id.read(cx).text().is_empty() && !password.read(cx).text().is_empty();
+        form = form.child(row("Apple ID", apple_id.into_any_element(), true)).child(row("Password", password.into_any_element(), false));
+    }
+    let mut buttons = actions().child(gated("sign-in", if code { "Continue" } else { "Sign in" }, ready && !busy, Event::Continue, cx));
+    if !code {
+        let why = pressable(crate::screens::link("why-sign-in"), crate::screens::link_ring, cx, |this, _, cx| {
+            this.why_sign_in = true;
+            cx.notify();
+        })
+        .py(px(4.))
+        .child(div().text_size(px(14.)).text_color(c(MUTED)).child("Why is this necessary?"));
+        buttons = buttons.child(div().ml(px(16.)).child(why));
+    }
+    column().gap(px(22.)).child(head).child(form).child(buttons)
+}
+
+/// 7.2: what the Apple ID is for.
+pub fn why_sign_in_dialog(_installer: &Installer, focus: &gpui::FocusHandle, cx: &mut Context<Installer>) -> Div {
+    crate::screens::dialog(480.)
+        .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).text_color(c(TITLE)).child("Why sign in with an Apple ID?"))
+        .child(crate::screens::paragraph(orchard_flow::for_device(
+            "iPadOS only opens apps that are signed. Apple lets you sign apps for your own devices with your Apple ID, for free. The installer uses it to sign the helper app for this iPad.",
+        )))
+        .child(crate::screens::paragraph("Your Apple ID, password and code go only to Apple. With a free Apple ID the signature lasts 7 days."))
+        .child(div().w_full().flex().flex_row().justify_end().pt(px(4.)).child(crate::screens::dialog_button("why-ok", "OK", true, Some(focus), cx, |this, cx| {
+            this.why_sign_in = false;
+            cx.notify();
+        })))
+}
+
+/// 7.7: signing or installing the helper app failed, with why.
+fn helper_failed(reason: &str, connected: bool, cx: &mut Context<Installer>) -> Div {
+    // Off the cable there is nothing to try on: the button waits for it.
+    let mut again = actions().child(gated("try-again", "Try again", connected, Event::Retry, cx));
+    if !connected {
+        again = again.child(div().ml(px(16.)).text_size(px(13.)).text_color(c(AMBER)).child(orchard_flow::for_device("Your iPad isn't connected. Plug it back in and unlock it.")));
+    }
+    column()
+        .child(header("The helper app couldn't be installed", orchard_flow::for_device("Your iPad and its data weren't touched."), RED))
+        .child(div().w_full().font_family(MONO).text_size(px(12.)).line_height(px(18.)).text_color(c(SUBTITLE)).child(orchard_flow::for_device(reason).to_owned()))
+        .child(again)
+}
+
+/// 7.8: the helper app is on the device; the rest is the user's there.
+fn helper_steps(cx: &mut Context<Installer>) -> Div {
+    const STEPS: &[Step] = &[
+        Step { parts: &[Part::Text("Turn on Developer Mode in Settings > Privacy & Security, if it isn't on yet. Your iPad restarts. Confirm Turn On.")], duration: None },
+        Step { parts: &[Part::Text("Trust your Apple ID in Settings > General > VPN & Device Management")], duration: None },
+        Step { parts: &[Part::Text("Open Orchard Installer and tap Continue")], duration: None },
+    ];
+    // The app can get lost over the restarts on the way: once more, then.
+    let again = pressable(crate::screens::link("install-again"), crate::screens::link_ring, cx, |this, _, _| this.send(Event::Retry))
+        .py(px(4.))
+        .child(div().text_size(px(14.)).text_color(c(MUTED)).child("Install the app again"));
+    let note = div().w_full().text_size(px(13.)).line_height(px(19.)).text_color(c(AMBER)).child("The screen restarts once after step 3. If Orchard Installer doesn't open again by itself, reopen it within 20 seconds.");
+    column()
+        .child(header("Set up the helper app", orchard_flow::for_device("Orchard Installer is now on your iPad. Do these steps there. This window moves on as soon as it's ready."), TITLE))
+        .child(div().w_full().flex().flex_col().gap(px(16.)).child(note).child(steps_natural(STEPS)))
+        .child(div().flex().flex_row().mt(px(-20.)).child(again))
 }
 
 /// 3.2: create the account while the install system starts.
@@ -682,13 +832,17 @@ fn create_account(installer: &Installer, account: &Account, ready: bool, cx: &mu
     // for anything that didn't report itself (draft copy).
     let slow = matches!(installer.flow.state, State::CreateAccount { env: None, slow: true, .. });
     let problem = account_problem(account).or(if slow {
-        Some(orchard_flow::for_device("Your iPad is taking longer than usual. If nothing happens, start over in DFU mode."))
+        Some(orchard_flow::for_device("Your iPad is taking longer than usual. If nothing happens, start over."))
     } else if !ready && installer.flow.start_attempt > 1 {
         Some(orchard_flow::for_device(&format!("Starting your iPad: attempt {}. The installer keeps trying while it stays in DFU mode.", installer.flow.start_attempt)))
     } else if valid && !ready {
         Some(orchard_flow::for_device("Your iPad is still getting ready."))
     } else if valid && downloading {
-        Some(orchard_flow::for_device(&format!("Still downloading {}.", sys())))
+        // With how far it is, while the download says.
+        Some(orchard_flow::for_device(&match orchard_runtime::exec::root_image_percent() {
+            Some(percent) => format!("Still downloading {}: {percent}%", sys()),
+            None => format!("Still downloading {}.", sys()),
+        }))
     } else {
         None
     });
@@ -708,16 +862,21 @@ fn create_account(installer: &Installer, account: &Account, ready: bool, cx: &mu
                     div()
                         .flex()
                         .flex_row()
-                        .items_center()
+                        .items_start()
                         .gap(px(8.))
-                        .child(div().text_size(px(14.)).text_color(c(SUBTITLE)).child(if installer.flow.resuming {
+                        .child(div().min_w(px(0.)).text_size(px(14.)).line_height(px(20.)).text_color(c(SUBTITLE)).child(if installer.flow.resuming {
                             "The install continues where it stopped once you've entered your account again."
+                        } else if cfg!(target_os = "macos") && !ready {
+                            // 11.9: macOS holds a USB device it hasn't seen
+                            // back until the user allows it, and the install
+                            // system is one.
+                            orchard_flow::for_device("Your iPad is getting ready in the meantime. If your Mac asks to allow an accessory, click Allow.")
                         } else {
                             orchard_flow::for_device("Your iPad is getting ready in the meantime.")
                         }))
                         // 3.2d: the start's Details, in a dialog (3.2e).
-                        .when(!ready && !installer.flow.resuming, |d| {
-                            d.child(div().id("details-info").cursor_pointer().child(icon("info", 15., c(MUTED))).on_click(cx.listener(|this, _, _, cx| {
+                        .when(!installer.flow.resuming, |d| {
+                            d.child(div().id("details-info").flex_none().pt(px(2.5)).cursor_pointer().child(icon("info", 15., c(MUTED))).on_click(cx.listener(|this, _, _, cx| {
                                 this.details_info = true;
                                 cx.notify();
                             })))
@@ -896,7 +1055,7 @@ fn starting(took: Option<std::time::Duration>, ssh_user: Option<&str>, cx: &mut 
                 .child(heading("Starting it again later"))
                 .child({
                     // "Orchard" in the accent: the app to open.
-                    let text_35 = orchard_flow::for_device(&format!("After a restart your iPad starts iPadOS as usual. To start {}, open the Orchard app on this computer and put your iPad in DFU mode.", sys())).to_owned();
+                    let text_35 = orchard_flow::for_device(&format!("After a restart your iPad starts iPadOS as usual. To start {}, open the Orchard app on this computer and connect your iPad.", sys())).to_owned();
                     let at = text_35.find("Orchard").unwrap();
                     let blue = gpui::HighlightStyle { color: Some(c(BLUE)), ..Default::default() };
                     div()
@@ -917,7 +1076,7 @@ fn starting(took: Option<std::time::Duration>, ssh_user: Option<&str>, cx: &mut 
 }
 
 /// Monospace text in the progress bar's blue-to-violet gradient.
-fn gradient_text(text: &str) -> gpui::StyledText {
+pub(crate) fn gradient_text(text: &str) -> gpui::StyledText {
     let (from, to) = ((0x7a, 0xa2, 0xf7), (0xbb, 0x9a, 0xf7));
     let n = text.chars().count().max(2) - 1;
     let mut runs = Vec::new();
@@ -945,10 +1104,10 @@ fn not_prepared(cx: &mut Context<Installer>) -> Div {
     column()
         .child(header(
             orchard_flow::for_device("Your iPad's storage is not prepared yet"),
-            orchard_flow::for_device(&format!("Put your iPad in DFU mode again. The installer then starts your iPad to split the storage between iPadOS and {}.", sys())).to_owned(),
+            orchard_flow::for_device(&format!("Your iPad restarts and the installer walks you through the next steps to split the storage between iPadOS and {}.", sys())).to_owned(),
             RED,
         ))
-        .child(actions().child(primary("continue", "Continue", 18., 9., Event::Continue, cx)))
+        .child(actions().child(primary("continue", "Continue", 18., 9., Event::Continue, cx)).child(div().ml(px(12.)).child(crate::screens::options_link(orchard_flow::rules::OptionsFor::Helper, cx))))
 }
 
 /// 3.9: the install failed.
@@ -956,7 +1115,7 @@ fn install_failed(reason: Option<&str>, cx: &mut Context<Installer>) -> Div {
     column()
         .child(header(
             format!("{} couldn't be installed", sys()),
-            orchard_flow::for_device("Something went wrong while writing it. iPadOS and your data weren't touched. Put your iPad in DFU mode again to retry."),
+            orchard_flow::for_device("Something went wrong while writing it. iPadOS and your data weren't touched. To retry, your iPad restarts and the installer walks you through the next steps again."),
             RED,
         ))
         // What went wrong, in the device's or the installer's own words.
@@ -1001,7 +1160,7 @@ fn usb_access(cx: &mut Context<Installer>) -> Div {
 /// 1.5: tips for getting into DFU mode.
 pub fn trouble_dialog(focus: &gpui::FocusHandle, cx: &mut Context<Installer>) -> Div {
     const TIPS: [(&str, &str); 4] = [
-        ("Try a different cable, port or hub", "A USB-A cable through a hub can work where USB-C doesn't, or the other way round."),
+        ("Try a different cable, port or hub", "Use a cable that isn't from Apple, especially with USB-C. A USB-A cable through a hub can work where USB-C doesn't, or the other way round."),
         ("Quit other apps that use USB", "Browsers such as Chrome, Brave and Edge, and apps such as ChatGPT, access USB devices in the background, even with WebUSB turned off."),
         ("Try another computer", "A Mac instead of Linux, or the other way round, can behave differently over USB."),
         ("Vary the timing", "If the Apple logo appears or nothing changes, hold each step a little shorter or longer."),
@@ -1078,9 +1237,18 @@ pub fn text_column(installer: &mut Installer, cx: &mut Context<Installer>) -> Op
     let state = installer.flow.state.clone();
     Some(match &state {
         State::UsbAccessNeeded => usb_access(cx).into_any_element(),
-        // 2.1a until palera1n boots iPadOS, then 2.1.
-        State::WaitingForIpados { .. } if !installer.flow.booting => starting_ipad(installer, cx).into_any_element(),
-        State::WaitingForIpados { slow, .. } => waiting_for_ipados(*slow, cx).into_any_element(),
+        State::WaitingForIpados { slow, .. } => starting_ipad(installer, *slow, true, cx).into_any_element(),
+        // The restart out of recovery mode has no log to show.
+        State::Restarting { slow, .. } => starting_ipad(installer, *slow, false, cx).into_any_element(),
+        State::HelperInstalling { .. } => helper_installing(installer, cx).into_any_element(),
+        State::HelperSignIn { problem, busy, .. } => helper_sign_in(installer, false, problem.as_deref(), *busy, cx).into_any_element(),
+        State::HelperCode { problem, busy, .. } => helper_sign_in(installer, true, problem.as_deref(), *busy, cx).into_any_element(),
+        State::HelperInstallFailed { reason, .. } => {
+            let connected = matches!(installer.flow.at, Some((_, orchard_flow::UsbMode::Normal)));
+            helper_failed(reason, connected, cx).into_any_element()
+        }
+        State::HelperSteps { .. } => helper_steps(cx).into_any_element(),
+        State::WaitPwned { device, failed, restarting, .. } => wait_pwned(device, *failed, *restarting, cx).into_any_element(),
         State::ChooseSplit { layout, omarchy_gb, approved, .. } => {
             installer.layout = Some(layout.clone());
             if layout.max_omarchy_gb() < MIN_OMARCHY_GB {
@@ -1104,12 +1272,7 @@ pub fn text_column(installer: &mut Installer, cx: &mut Context<Installer>) -> Op
             let layout = installer.layout.clone();
             split_done(layout.as_ref(), *omarchy_gb, cx).into_any_element()
         }
-        State::DfuAgain { device, why, recovery, .. } => {
-            let steps = connected_steps(device.sequence);
-            installer.rows.set(steps.len() as f32);
-            let (why, run, sequence, rows) = (*why, recovery.clone(), device.sequence, installer.rows.value());
-            dfu_again(installer, why, run, sequence, rows, cx).into_any_element()
-        }
+        State::DfuAgain { device, why, recovery, seen, .. } => dfu_again(installer, device, *why, recovery.clone(), *seen, cx).into_any_element(),
         State::CreateAccount { account, env, .. } => create_account(installer, account, env.is_some(), cx).into_any_element(),
         // The erase dialog (3.6) sits over the form: what was typed stays.
         State::ConfirmErase { account, .. } => create_account(installer, account, true, cx).into_any_element(),

@@ -3,7 +3,7 @@
 //! The app animates the difference between two views: a new screen slides the
 //! text column, a new model slides the device carousel, a hidden device slides
 //! out, and screen, glyph and tint changes cross-fade on the persistent device.
-use crate::{App, Again, Link, Model, Sequence, State};
+use crate::{rules, App, Link, Model, Sequence, State, UsbMode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
@@ -50,15 +50,25 @@ pub struct DeviceView {
 /// Which screen design the state shows; the text column's key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScreenKind {
-    WaitingForDfu,
-    WrongMode,
-    /// In recovery mode, with the guided run into DFU mode (R.1i–R.5i).
-    Recovery,
-    SeveralInDfu,
+    Welcome,
+    /// "Connect your device".
+    Connect,
+    Several,
     Unsupported,
+    /// One screen for every mode a device is found in; what it says comes
+    /// from [`rules::found`].
     Found,
     SkipConfirmation,
+    /// No helper works on the version the device runs.
+    VersionUnsupported,
     UsbAccess,
+    /// The restart out of recovery mode into iOS.
+    Restarting,
+    HelperInstalling,
+    HelperSignIn,
+    HelperCode,
+    HelperInstallFailed,
+    HelperSteps,
     WaitingForIpados,
     ChooseSplit,
     ChooseSplitLittleRoom,
@@ -67,7 +77,11 @@ pub enum ScreenKind {
     SplittingReopened,
     Reconnect,
     SplitDone,
+    /// A round into DFU mode: the device restarting into recovery mode,
+    /// then the guided run from there.
     DfuAgain,
+    /// The user brings the device into pwned DFU mode.
+    WaitPwned,
     CreateAccount,
     ConfirmErase,
     NotPrepared,
@@ -79,17 +93,26 @@ pub enum ScreenKind {
     NothingInstalled,
 }
 
-/// What the window shows for `flow`: the state's screen, or the "more than
-/// one device" screen while the installer refuses to go on because of
-/// other devices on USB (Flow::refusing).
+/// What the window shows for `flow`: Welcome until Get started, the "more
+/// than one device" screen while the installer refuses to go on because of
+/// other devices on USB (Flow::refusing), else the state's screen.
 pub fn view_flow(app: App, flow: &crate::Flow) -> (DeviceView, ScreenKind) {
-    if flow.refusing() {
-        return view(app, &State::SeveralInDfu { devices: Vec::new() });
+    if flow.welcome {
+        let (device, _) = view(app, &State::Connect);
+        return (device, ScreenKind::Welcome);
     }
-    view(app, &flow.state)
+    if flow.refusing() {
+        return view(app, &State::Several { devices: Vec::new() });
+    }
+    view_with(app, &flow.options, &flow.state)
 }
 
+/// [`view_with`] with the Options as they start.
 pub fn view(app: App, state: &State) -> (DeviceView, ScreenKind) {
+    view_with(app, &rules::Options::default(), state)
+}
+
+pub fn view_with(app: App, options: &rules::Options, state: &State) -> (DeviceView, ScreenKind) {
     use Glyph as G;
     use State as S;
     let model = |s: &State| s.device().map(|d| d.model);
@@ -109,30 +132,28 @@ pub fn view(app: App, state: &State) -> (DeviceView, ScreenKind) {
     let m = model(state).unwrap_or(Model::IpadHome);
 
     match state {
-        // In recovery mode: the guided run (R.1i–R.5i). Its waves only while
-        // it waits for Start; the buttons' glow follows the run (the app's).
-        S::WaitingForDfu { recovery: Some(run), .. } => {
-            let rings = !run.phase.running();
-            (DeviceView { rings, ..waiting(run.device.model, run.device.sequence) }, ScreenKind::Recovery)
-        }
-        S::WaitingForDfu { tab, seen, leaving, .. } => {
-            // A known device draws as itself, also while it is leaving for
-            // DFU; otherwise the tab picks the drawing.
-            let (m, kind) = match seen.first().or(leaving.as_ref()) {
-                Some(s) => (s.device.model, ScreenKind::WrongMode),
-                None => (model_for(*tab), ScreenKind::WaitingForDfu),
-            };
-            let pair = kind == ScreenKind::WaitingForDfu && *tab == Sequence::VolumeSequence;
-            (DeviceView { pair, ..waiting(m, *tab) }, kind)
-        }
-        S::SeveralInDfu { .. } => (off(Model::IpadHome), ScreenKind::SeveralInDfu),
+        // No device yet: the cable, not a drawing of one.
+        S::Connect => (DeviceView { visible: false, ..off(Model::IpadHome) }, ScreenKind::Connect),
+        S::Several { .. } => (DeviceView { visible: false, ..off(Model::IpadHome) }, ScreenKind::Several),
         S::Unsupported { .. } => (DeviceView { glyph: G::Sad, ..off(m) }, ScreenKind::Unsupported),
         // Experimental support is a badge, not a different drawing.
-        S::Found { confirm_skip, .. } => {
-            let kind = if *confirm_skip { ScreenKind::SkipConfirmation } else { ScreenKind::Found };
-            (lit(m, G::Check), kind)
+        S::Found { device, mode, confirm_skip, restart } => {
+            if *confirm_skip {
+                return (lit(m, G::Check), ScreenKind::SkipConfirmation);
+            }
+            match rules::found(app, options, device, *mode, *restart).next {
+                rules::Next::VersionUnsupported => (DeviceView { glyph: G::Sad, ..off(m) }, ScreenKind::VersionUnsupported),
+                _ => (lit(m, G::Check), ScreenKind::Found),
+            }
         }
         S::UsbAccessNeeded => (DeviceView { glyph: G::Usb, ..off(Model::IpadHome) }, ScreenKind::UsbAccess),
+        S::Restarting { .. } => (lit(m, G::Spinner), ScreenKind::Restarting),
+        S::HelperInstalling { .. } => (lit(m, G::Spinner), ScreenKind::HelperInstalling),
+        S::HelperSignIn { .. } => (lit(m, G::Check), ScreenKind::HelperSignIn),
+        S::HelperCode { .. } => (lit(m, G::Check), ScreenKind::HelperCode),
+        S::HelperInstallFailed { .. } => (error(m, G::Alert), ScreenKind::HelperInstallFailed),
+        // On, waiting for the user's taps on it.
+        S::HelperSteps { .. } => (lit(m, G::None), ScreenKind::HelperSteps),
         S::WaitingForIpados { .. } => (lit(m, G::Spinner), ScreenKind::WaitingForIpados),
         S::ChooseSplit { layout, .. } => {
             let max = layout.max_omarchy_gb();
@@ -151,20 +172,17 @@ pub fn view(app: App, state: &State) -> (DeviceView, ScreenKind) {
         S::Splitting { reopened: true, .. } => (lit(m, G::Spinner), ScreenKind::SplittingReopened),
         S::Splitting { .. } => (lit(m, G::Spinner), ScreenKind::Splitting),
         S::SplitDone { .. } => (DeviceView { visible: false, ..lit(m, G::None) }, ScreenKind::SplitDone),
-        // 3.1 with the guided run in place of its steps (its own header stays).
+        // In recovery mode: the guided run. Its waves only while it waits
+        // for Start; the buttons' glow follows the run (the app's).
         S::DfuAgain { device, recovery: Some(run), .. } => {
             (DeviceView { rings: !run.phase.running(), ..waiting(m, device.sequence) }, ScreenKind::DfuAgain)
         }
-        S::DfuAgain { device, why, seen, .. } => {
-            let v = waiting(m, device.sequence);
-            // The device passing through another mode on its way to DFU
-            // (it restarts) keeps 3.1: it asks for the same thing as 1.2, and
-            // switching would replay the screen's slide-in.
-            match (why, seen) {
-                (Again::Split, None) => (error(m, G::Alert), ScreenKind::NotPrepared),
-                _ => (v, ScreenKind::DfuAgain),
-            }
-        }
+        // Still in DFU mode after a start that didn't work: Start tries again.
+        S::DfuAgain { device, seen: Some(UsbMode::Dfu), .. } => (waiting(m, device.sequence), ScreenKind::DfuAgain),
+        // On its way into recovery mode: the steps are up already, the
+        // device is busy.
+        S::DfuAgain { .. } => (lit(m, G::Spinner), ScreenKind::DfuAgain),
+        S::WaitPwned { .. } => (DeviceView { rings: true, ..off(m) }, ScreenKind::WaitPwned),
         // Busy while the install system starts; then just on, waiting for
         // the user (the form says when it's ready).
         S::CreateAccount { env: None, .. } => (lit(m, G::Spinner), ScreenKind::CreateAccount),
@@ -187,11 +205,3 @@ pub fn view(app: App, state: &State) -> (DeviceView, ScreenKind) {
     }
 }
 
-/// The drawing for a tab when no device is known yet.
-fn model_for(tab: Sequence) -> Model {
-    match tab {
-        Sequence::HomePower => Model::IpadHome,
-        Sequence::VolumeDownSide => Model::IphoneHome,
-        Sequence::VolumeSequence => Model::IpadNoHome,
-    }
-}

@@ -17,7 +17,9 @@ pub enum Asset {
     PlatformLayer,
     /// Peripheral firmware built from the board's recipe (byte ranges of the IPSW).
     Firmware,
-    /// The pinned palera1n release for this host.
+    /// The tools that start this device: what the helper and the way of
+    /// starting in effect run (palera1n, checkra1n, gaster, Dopamine),
+    /// fetched once the device is known and again when the Options change.
     Palera1n,
     /// Pongo and m1n1 for the board.
     Chain,
@@ -56,7 +58,7 @@ impl Asset {
     pub fn what(self) -> String {
         match self {
             Asset::RootImage => format!("{} itself", crate::system_name()),
-            Asset::Palera1n => crate::for_device("palera1n, which starts your iPad").to_owned(),
+            Asset::Palera1n => crate::for_device("the tool that starts your iPad").to_owned(),
             _ => format!("part of {}", crate::system_name()),
         }
     }
@@ -166,7 +168,7 @@ pub const ALL: [Asset; 7] = [
     Asset::Overlay,
     Asset::KernelPackage,
 ];
-pub const AT_START: [Asset; 2] = [Asset::RootImage, Asset::Palera1n];
+pub const AT_START: [Asset; 1] = [Asset::RootImage];
 pub const WITH_BOARD: [Asset; 4] = [Asset::PlatformLayer, Asset::Firmware, Asset::Chain, Asset::KernelPackage];
 
 /// How a release file packages the executable.

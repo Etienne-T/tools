@@ -78,10 +78,10 @@ impl DeviceArgs {
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Install a system on your iPad or iPhone, from DFU mode (as the
+    /// Install a system on your connected iPad or iPhone (as the
     /// graphical installer does); --json prints one event per line
     Install(crate::commands::install::InstallArgs),
-    /// Start a system installed on your iPad or iPhone, from DFU mode (as
+    /// Start a system installed on your connected iPad or iPhone (as
     /// Orchard, the launcher, does)
     Launch(crate::commands::install::LaunchArgs),
     /// Build a project: DIRECTORY/init and optional DIRECTORY/rootfs into a
