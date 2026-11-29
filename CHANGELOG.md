@@ -7,6 +7,14 @@ program it changes. When releasing, rename `[Unreleased]` to the version and
 date; the release workflow puts that section into the GitHub release notes
 and fails if it is missing or empty.
 
+## [Unreleased]
+
+### Command line
+
+- After gaster, the ibss route waits up to 30 seconds for the device to
+  connect again (and again after its USB reset before the iBSS), as long as
+  Linux can take to address it, and says so once and again when it is back. `ORCHARD_GASTER_RECONNECT_SECONDS` sets the wait.
+
 ## [0.2.1] - 2026-11-29
 
 ### Command line

@@ -116,7 +116,7 @@ pub fn start(executor: &Executor, session: &mut Session<Host>, board: &str, keys
     let mut dfu = idle_after_gaster(session, &mut say)?;
     dfu.reset().map_err(usb::error)?;
     drop(dfu);
-    if session.wait_for(Mode::Dfu, Duration::from_secs(10))?.identity.pwned.as_deref() != Some("gaster") {
+    if session.wait_for(Mode::Dfu, crate::flags::gaster_reconnect())?.identity.pwned.as_deref() != Some("gaster") {
         return Err(fail("the boot ROM lost gaster's mark after its reset"));
     }
 
@@ -142,15 +142,23 @@ pub fn start(executor: &Executor, session: &mut Session<Host>, board: &str, keys
 }
 
 /// gaster leaves the boot ROM mid-transfer: back to idle before an upload.
-/// The boot ROM connects again after gaster's last request, and the host
-/// can still list the connection that is going away: the device is opened
-/// again from its new connection, for up to ten seconds.
+/// The boot ROM connects again after gaster's last request. On Linux the
+/// host can fail to address it for over ten seconds, listing connections
+/// that go away again, so the device is opened again from each new
+/// connection for up to thirty seconds (ORCHARD_GASTER_RECONNECT_SECONDS).
 fn idle_after_gaster(session: &mut Session<Host>, say: &mut dyn FnMut(&str)) -> Result<Box<dyn orchard_device::host::DfuMode>> {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let start = Instant::now();
+    let deadline = start + crate::flags::gaster_reconnect();
+    let mut waited = false;
     loop {
         let error = match session.dfu() {
             Ok(mut dfu) => match dfu.clear_status(session.timeout(Duration::from_secs(10))?) {
-                Ok(()) => return Ok(dfu),
+                Ok(()) => {
+                    if waited {
+                        say(&format!("The boot ROM is back after {:.1} s", start.elapsed().as_secs_f64()));
+                    }
+                    return Ok(dfu);
+                }
                 Err(e) if e.kind == orchard_usb::Kind::Disconnected => usb::error(e),
                 Err(e) => return Err(usb::error(e)),
             },
@@ -159,7 +167,10 @@ fn idle_after_gaster(session: &mut Session<Host>, say: &mut dyn FnMut(&str)) -> 
         if Instant::now() >= deadline {
             return Err(error);
         }
-        say("The boot ROM is connecting again; waiting for it");
+        if !waited {
+            say("The boot ROM is connecting again; waiting for it");
+            waited = true;
+        }
         std::thread::sleep(Duration::from_millis(250));
         let left = deadline.saturating_duration_since(Instant::now());
         session.wait_for(Mode::Dfu, left)?;
