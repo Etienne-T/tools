@@ -520,7 +520,7 @@ fn a_device_only_a_board_gets_into_waits_for_pwned_dfu_however_often() {
     let ctx = Ctx { at: Some(UsbMode::Normal), ..Ctx::default() };
     let done = State::SplitDone { device: phone.clone(), omarchy_gb: 32 };
     let (s, e) = update_with(app, &ctx, done, Event::Continue);
-    assert!(e.is_empty(), "the installer restarts nothing here");
+    assert_eq!(e, vec![Effect::EnterRecovery(phone.id.clone())], "out of iOS, where the board can't take it");
     assert!(matches!(s, State::WaitPwned { failed: 0, left: false, .. }));
     assert_eq!(kind(app, &s), ScreenKind::WaitPwned);
     assert!(crate::timeout(&s).is_none());
@@ -528,8 +528,9 @@ fn a_device_only_a_board_gets_into_waits_for_pwned_dfu_however_often() {
     let s = run(app, s, vec![Event::Detached { id: phone.id.clone() }, dfu(xr()), Event::Detached { id: phone.id.clone() }, recovery(xr())]).0;
     assert!(matches!(s, State::WaitPwned { failed: 0, left: true, .. }));
     // iOS again: that try didn't work. And again.
-    let s = run(app, s, vec![seen(phone.clone(), UsbMode::Normal)]).0;
+    let (s, e) = run(app, s, vec![seen(phone.clone(), UsbMode::Normal)]);
     assert!(matches!(s, State::WaitPwned { failed: 1, left: false, .. }));
+    assert_eq!(e, vec![Effect::EnterRecovery(phone.id.clone())], "into recovery mode again for the next try");
     let s = run(app, s, vec![seen(phone.clone(), UsbMode::Normal), Event::Detached { id: phone.id.clone() }, seen(phone.clone(), UsbMode::Normal)]).0;
     assert!(matches!(s, State::WaitPwned { failed: 2, .. }));
     // Pwned DFU mode: the install.
@@ -1612,7 +1613,8 @@ fn the_launcher_gets_the_same_entry_and_run() {
     assert_eq!(kind(app, &s), ScreenKind::Launching);
     // A device only a board gets into: the launcher waits for pwned DFU mode.
     let (s, e) = run(app, State::start(), vec![seen(on(xr(), "18.3.2"), UsbMode::Normal), Event::Continue]);
-    assert!(e.is_empty() && matches!(s, State::WaitPwned { .. }));
+    assert_eq!(e, vec![Effect::EnterRecovery(xr().id)]);
+    assert!(matches!(s, State::WaitPwned { .. }));
     assert_eq!(update(app, s, seen(xr(), UsbMode::PwnedDfu)).1, vec![Effect::ListEntries(xr().id)]);
 }
 

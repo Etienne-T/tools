@@ -862,7 +862,7 @@ fn step_inner(app: App, mut flow: Flow, event: Event) -> (Flow, Vec<Effect>) {
             return (flow, out);
         }
         // The restart into recovery mode didn't go out (no run from there yet).
-        Event::RecoveryFailed(why) if matches!(flow.state, State::DfuAgain { recovery: None, .. }) => {
+        Event::RecoveryFailed(why) if matches!(flow.state, State::DfuAgain { recovery: None, .. } | State::WaitPwned { .. }) => {
             flow.enter_problem = Some(why);
             return (flow, out);
         }
@@ -1038,7 +1038,7 @@ fn step_inner(app: App, mut flow: Flow, event: Event) -> (Flow, Vec<Effect>) {
     if !matches!(flow.state, State::DfuAgain { .. }) {
         flow.start_problem = None;
     }
-    if !matches!(flow.state, State::DfuAgain { recovery: None, seen: Some(UsbMode::Normal), .. }) {
+    if !matches!(flow.state, State::DfuAgain { recovery: None, seen: Some(UsbMode::Normal), .. } | State::WaitPwned { left: false, .. }) {
         flow.enter_problem = None;
     }
     // The tool's attempts and log belong to the start under way, and stay
@@ -1476,7 +1476,9 @@ fn update_plain(app: App, ctx: &Ctx, state: State, event: Event) -> (State, Vec<
         (S::WaitPwned { device: d, why, .. }, E::Attached { device, mode: UsbMode::PwnedDfu }) if d.id == device.id => reached_dfu(app, carried(&d, device), why),
         // iOS again after it had left: that try didn't work.
         (S::WaitPwned { device: d, why, failed, left }, E::Attached { device, mode: UsbMode::Normal }) if d.id == device.id => {
-            (S::WaitPwned { device: carried(&d, device), why, failed: failed + u32::from(left), left: false }, none())
+            // Back in iOS after a try: into recovery mode again for the next.
+            let effects = if left { vec![Effect::EnterRecovery(device.id.clone())] } else { none() };
+            (S::WaitPwned { device: carried(&d, device), why, failed: failed + u32::from(left), left: false }, effects)
         }
         // Anything on the way there is not a result.
         (S::WaitPwned { device: d, why, failed, .. }, E::Attached { device, .. }) if d.id == device.id => {
@@ -1694,7 +1696,13 @@ fn dfu_round(device: Device, why: Again, at: Option<UsbMode>) -> State {
 /// into pwned DFU mode.
 fn to_dfu(device: Device, why: Again, at: Option<UsbMode>) -> (State, Vec<Effect>) {
     if why.installs() && device.routes.needs_pwned() {
-        return (State::WaitPwned { device, why, failed: 0, left: at != Some(UsbMode::Normal) }, Vec::new());
+        // Out of iOS first, into recovery mode: the user's board takes the
+        // device from there, not from a running (jailbroken) iOS.
+        let effects = match at {
+            Some(UsbMode::Normal) => vec![Effect::EnterRecovery(device.id.clone())],
+            _ => Vec::new(),
+        };
+        return (State::WaitPwned { device, why, failed: 0, left: at != Some(UsbMode::Normal) }, effects);
     }
     let id = device.id.clone();
     let effects = match at {
