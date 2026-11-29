@@ -385,12 +385,12 @@ const SCHEME: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 
 /// The profile, entitlements and signing identity Xcode gives a stub app
 /// it builds for `team` and the device: (profile, entitlements, SHA-1).
-fn provision(work: &Path, team: &str, udid: &str) -> Result<(PathBuf, Vec<u8>, String)> {
+fn provision(work: &Path, team: &str, udid: &str, bundle: &str) -> Result<(PathBuf, Vec<u8>, String)> {
     let stub = work.join("stub");
     let project = stub.join(format!("{STUB}.xcodeproj"));
     std::fs::create_dir_all(project.join("xcshareddata/xcschemes"))?;
     std::fs::write(stub.join("main.swift"), "import UIKit\nUIApplicationMain(CommandLine.argc, CommandLine.unsafeArgv, nil, nil)\n")?;
-    std::fs::write(project.join("project.pbxproj"), PROJECT.replace("@STUB@", STUB).replace("@TEAM@", team).replace("@BUNDLE@", &identifier(team)))?;
+    std::fs::write(project.join("project.pbxproj"), PROJECT.replace("@STUB@", STUB).replace("@TEAM@", team).replace("@BUNDLE@", bundle))?;
     std::fs::write(project.join(format!("xcshareddata/xcschemes/{STUB}.xcscheme")), SCHEME.replace("@STUB@", STUB))?;
     let derived = work.join("derived");
     let built = run(
@@ -652,9 +652,11 @@ pub fn install(executor: &Executor, access: &Access, signer: &Signer, udid: &str
         };
         let app = &prepared.app;
         say("Making a signing profile with Xcode");
-        let (profile, entitlements, sha1) = provision(&work, team, udid)?;
+        // The profile is for one identifier: the one the app is signed under.
+        let bundle = std::format!("{base}.{}", team.to_lowercase());
+        let (profile, entitlements, sha1) = provision(&work, team, udid, &bundle)?;
         say("Signing");
-        sign(app, &work, &std::format!("{base}.{}", team.to_lowercase()), &profile, &entitlements, &sha1)?;
+        sign(app, &work, &bundle, &profile, &entitlements, &sha1)?;
         say("Installing on the device");
         let ran = run(Command::new("xcrun").args(["devicectl", "device", "install", "app", "--device", udid]).arg(app), &work, Duration::from_secs(600))?;
         match ran.code {
