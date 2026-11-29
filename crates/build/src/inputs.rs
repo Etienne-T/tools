@@ -307,6 +307,10 @@ mod tests {
 
     #[test]
     fn only_the_parts_asked_for_are_got() {
+        // Build needs the producers' Python, as the distribution test does.
+        if crate::python().is_err() {
+            return;
+        }
         let data = crate::platform::tests::data();
         let cache = tempfile::tempdir().unwrap();
         let store = orchard_cache::store::Store::open(Some(cache.path())).unwrap();
