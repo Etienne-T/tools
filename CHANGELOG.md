@@ -11,6 +11,19 @@ and fails if it is missing or empty.
 
 ### Command line
 
+- `orchard install` follows the installer's new flow on the terminal. It
+  starts from the device running iPadOS or iOS and says what to do in every
+  other mode: nothing connected, recovery, DFU, pwned DFU, Linux running.
+  With the Dopamine helper it asks for the Apple ID, its password and
+  Apple's code, lists the steps on the device, and `r` installs the helper
+  app again.
+- `install --access palera1n|checkra1n|dopamine` names the helper that
+  resizes; `--ios VERSION` answers which iPadOS a device in DFU or recovery
+  mode has; `--apple-id` and `--apple-password-file` answer the sign-in.
+- `install` and `launch` take `--palera1n-version 3|2.4` and
+  `--port-reset SECONDS` (Linux; 0 turns the USB port reset off).
+- `install --split` on a device in pwned DFU mode asks for a normal restart
+  first; before, it went straight to the install.
 - A RAM payload carries `sfdisk` at `/usr/sbin/sfdisk` where orchard's tools
   have it: BusyBox's `fdisk` writes no GPT.
 - The USB port reset on Linux also follows checkra1n and gaster (the iBSS

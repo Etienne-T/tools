@@ -1237,12 +1237,7 @@ pub(crate) fn dialog_button(id: &'static str, label: &'static str, primary: bool
 
 /// How to force-restart this device, as a sentence ending in "appears".
 pub(crate) fn restart_steps(device: &orchard_flow::Device) -> &'static str {
-    use orchard_flow::Sequence;
-    match device.sequence {
-        Sequence::HomePower => "hold the Home and power buttons until the Apple logo appears",
-        Sequence::VolumeDownSide => "hold the volume down and power buttons until the Apple logo appears",
-        Sequence::VolumeSequence => "press volume up, then volume down, then hold the power button until the Apple logo appears",
-    }
+    orchard_flow::restart_steps(device.sequence)
 }
 
 /// What the quit dialog says, by where the iPad is (draft copy).

@@ -4,9 +4,9 @@
 orchard install NAME
 ```
 
-installs a distribution on the iPad or iPhone that is put in DFU mode. It is
-the graphical installer's flow on a terminal: it shows the same steps, asks
-the same questions, and takes an option where a script cannot answer.
+installs a distribution on the connected iPad or iPhone. It is the graphical
+installer's flow on a terminal: it shows the same steps, asks the same
+questions, and takes an option where a script cannot answer.
 
 ## The source
 
@@ -25,22 +25,26 @@ the release. Each file is checked before it is used.
 
 ## What happens
 
-1. **DFU mode.** The run waits for a device in DFU mode and shows how to get
-   there ([Waiting for DFU mode](#waiting-for-dfu-mode)).
+1. **The device.** Connect it running iPadOS or iOS, unlocked and trusted.
+   The run says what it found and in which mode
+   ([Finding the device](#finding-the-device)).
 2. **The storage.** The system goes into the space after iPadOS.
    `--split [GB]` resizes iPadOS first to make that space: with a number it
    is the system's size, without one it is asked. With a terminal and no
-   `--split`, the run asks whether to resize. Resizing starts iPadOS once
-   with a helper that does it, and asks for DFU mode again afterwards.
-3. **Erasing.** Partitions after iPadOS are erased. They are listed, and the
+   `--split`, the run asks whether to resize. Resizing runs a helper in
+   iPadOS ([The helper that resizes](#the-helper-that-resizes)).
+3. **DFU mode.** To start the install system, orchard restarts the device
+   into recovery mode and guides it from there into DFU mode
+   ([DFU mode](#dfu-mode)).
+4. **Erasing.** Partitions after iPadOS are erased. They are listed, and the
    run goes on after a typed `yes`, or with `--yes`.
-4. **The account.** The user's password (8 characters or more) and the lock
+5. **The account.** The user's password (8 characters or more) and the lock
    screen PIN (6 digits) are asked twice each, or read from
    `--password-file FILE` and `--pin-file FILE` (`-`: the next line of
    stdin, password first). `--ssh` lets this computer sign in over SSH with
    its keys, and remembers the user for `orchard shell`
    ([remote.md](remote.md)); `--no-ssh` doesn't and doesn't ask.
-5. **Writing.** The system is written and finished on the device, which then
+6. **Writing.** The system is written and finished on the device, which then
    starts it.
 
 A storage that is not split, with no `--split`, ends the run with exit
@@ -49,7 +53,9 @@ status 5 and says so.
 ## Without a terminal
 
 Nothing is asked. What no option answers ends the run with exit status 5 and
-names the option: `--yes`, `--password-file`, `--pin-file`, `--split GB`.
+names the option: `--yes`, `--password-file`, `--pin-file`, `--split GB`,
+`--apple-id` with `--apple-password-file`. Apple's sign-in code can only be
+typed, so a first sign-in with the Dopamine helper needs a terminal.
 Resizing and SSH are off unless their options are given.
 
 ```sh
@@ -57,34 +63,62 @@ orchard --json install NAME --yes --no-ssh \
     --password-file pw --pin-file pin --wait 600
 ```
 
-## Waiting for DFU mode
+## Finding the device
 
-- **Nobody has seen the device yet**: the steps stand under three tabs, as
-  in the installer: Home button, No Home button, iPhone 7 and 7 Plus. ← and
-  → change the tab (n, 7 and h name one); t shows tips.
-- **The device is connected in another mode** (running iPadOS, recovery
-  mode, the install system): its name, that mode, and the steps for its own
-  buttons.
-- **The device is in recovery mode**, in a terminal: a guided run takes the
-  steps' place, and the hold takes seconds. Enter starts it; the lit step
-  counts down while you hold the buttons, and orchard restarts the device
-  at the right moment. Esc (or q) stops it until that restart has gone out.
-  When the device comes back in recovery mode instead, the steps stand
-  again. DFU mode reached by hand counts as before.
-- **The device is in recovery mode, without a terminal** (stdin or stderr
-  is piped or redirected): nobody can press Enter, so the usual DFU steps
-  show, and the run waits for DFU mode reached by hand. With `--json` the
-  `recovery` events are written either way
-  ([reference.md](reference.md#install-and-launch)).
+- **Nothing is connected**: the run asks for the device and waits.
+- **Running iPadOS or iOS**: the run goes on from there.
+- **In recovery or DFU mode**: the run goes on too. The device can't say
+  which iPadOS it has then, so with `--split` the run asks whether it is 15
+  or later, or 12 to 14; `--ios VERSION` answers that.
+- **In pwned DFU mode**: the install comes next. With `--split` the run asks
+  for a normal restart first, since resizing needs iPadOS.
+- **Running Linux, or in a loader**: the run says how to restart it normally
+  and goes on once it runs iPadOS.
+- **A device that needs a board of its own to start** (iPhone XR and the
+  other A12 devices): the run says so, and later waits for the
+  device in pwned DFU mode, which you bring it into with that board.
 - **More than one iPhone or iPad is connected**: nothing goes on until only
   one is. `--ecid` or `--location` names the one a run is for; then no other
   is found or started, but two connected still stop it
   ([devices.md](devices.md#one-device-for-install-and-launch)).
 - **Another orchard works on the device**: it is shown as in use, and the
   run goes on when that has finished ([devices.md](devices.md#session)).
-- **A start that fails** asks for DFU mode again and tries again.
 - `--wait SECONDS` ends the run with exit status 3 when no device shows up
-  in DFU mode in that time; 0, the default, waits for ever.
+  in that time; 0, the default, waits for ever.
+
+## The helper that resizes
+
+`--access ROUTE` names how iPadOS is entered for the resize; without it the
+first route that fits the device and its version is taken.
+
+| Route | Is |
+| --- | --- |
+| `palera1n` | the device goes through DFU mode, and palera1n starts iPadOS with the helper (iPadOS 15 and later) |
+| `checkra1n` | the same with checkra1n (iOS 12 to 14) |
+| `dopamine` | a helper app is signed with your Apple ID and installed while iPadOS runs; no DFU mode for this step |
+
+With `dopamine` the run asks for the Apple ID and its password
+(`--apple-id ID`, `--apple-password-file FILE`), then for the code Apple
+sends to your devices, where Apple asks for one. They go only to Apple. A
+sign-in that Xcode or an earlier run left on this computer is used without
+asking. The run then lists the steps on the device (Developer Mode,
+trusting the Apple ID, opening the app) and goes on when the app answers;
+`r` installs the app again.
+
+## DFU mode
+
+- **In a terminal**: orchard restarts the device into recovery mode, and a
+  guided run takes it into DFU mode. Enter starts it; the lit step counts
+  down while you hold the buttons, and orchard restarts the device at the
+  right moment. Esc (or q) stops it until that restart has gone out. When
+  the device comes back in recovery mode instead, the steps stand again.
+  DFU mode reached by hand counts as before; t shows tips.
+- **Without a terminal** (stdin or stderr is piped or redirected): nobody
+  can press Enter, so the DFU steps show, and the run waits for DFU mode
+  reached by hand. With `--json` the `recovery` events are written either
+  way ([reference.md](reference.md#install-and-launch)).
+- **A start that fails** asks for DFU mode again and tries again.
+- `--wait SECONDS` also limits this wait.
 
 ## Which devices
 
@@ -132,7 +166,19 @@ install system through it, `run` a payload.
 and says which do. palera1n and checkra1n are pinned by size and SHA-256 and
 kept in the cache, as is gaster.
 
-Resizing iPadOS starts it through palera1n, whatever the boot route.
+Resizing iPadOS has its own route, whatever the boot route
+([The helper that resizes](#the-helper-that-resizes)).
+
+`--palera1n-version 3` (the 3.0 beta, the default) or `2.4` names the
+palera1n that runs, else `ORCHARD_PALERA1N_BETA`. `launch` takes it too.
+
+### When the device doesn't come back
+
+On some Linux computers the device drops off USB after the exploit and
+stays away. orchard then switches its USB port off and on again, 10 seconds
+after it dropped. `--port-reset SECONDS` sets that wait (up to 15), and 0
+turns the reset off; else `ORCHARD_PORT_RESET_SECONDS`. `launch` takes it
+too.
 
 ### When the exploit never gets in
 

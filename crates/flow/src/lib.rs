@@ -740,6 +740,15 @@ pub fn set_system_name(name: &str) {
 }
 
 /// The system's name, or a neutral stand-in before the release is known.
+/// How to force-restart a device, as a sentence ending in "appears".
+pub fn restart_steps(sequence: Sequence) -> &'static str {
+    match sequence {
+        Sequence::HomePower => "hold the Home and power buttons until the Apple logo appears",
+        Sequence::VolumeDownSide => "hold the volume down and power buttons until the Apple logo appears",
+        Sequence::VolumeSequence => "press volume up, then volume down, then hold the power button until the Apple logo appears",
+    }
+}
+
 pub fn system_name() -> &'static str {
     SYSTEM.get().map(String::as_str).unwrap_or("the system")
 }
