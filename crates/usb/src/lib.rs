@@ -16,6 +16,8 @@ mod wire;
 
 pub mod boot_manager;
 pub mod dfu;
+#[cfg(unix)]
+pub mod disk;
 pub mod install;
 pub mod m1n1;
 pub mod pongo;
