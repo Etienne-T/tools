@@ -1,13 +1,12 @@
 name: Nightly
 
 # The command line, orchard, as one file per computer, from every commit on
-# main that passed its tests: the rolling `nightly` pre-release, which
-# install.sh and `orchard update` download from.
+# main: the rolling `nightly` pre-release, which install.sh and `orchard
+# update` download from. It builds alongside Test, not after it, so a merge
+# reaches testers within minutes; Test still reports on the same commit.
 
 on:
-  workflow_run:
-    workflows: [Test]
-    types: [completed]
+  push:
     branches: [main]
   workflow_dispatch:
 
@@ -21,12 +20,11 @@ concurrency:
 env:
   CARGO_INCREMENTAL: '0'
   CARGO_TERM_COLOR: never
-  COMMIT: ${{ github.event.workflow_run.head_sha || github.sha }}
+  COMMIT: ${{ github.sha }}
 
 jobs:
   build:
     name: Build for ${{ matrix.name }}
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
@@ -48,6 +46,8 @@ jobs:
 
       - name: Install the Rust toolchain
         run: rustup toolchain install 1.98.0 --profile minimal
+
+      - uses: Swatinem/rust-cache@f13886b937689c021905a6b90929199931d60db1 # v2.8.1
 
       - name: Build (Linux)
         if: runner.os == 'Linux'
