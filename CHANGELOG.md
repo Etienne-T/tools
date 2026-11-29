@@ -33,6 +33,10 @@ and fails if it is missing or empty.
   computer, next to the installer, so it is there before any install (and
   for systems installed with the command line). A launcher already there
   that is as new or newer stays.
+- A device just plugged in no longer shows "connected but isn't responding"
+  while it is still getting ready: the warning waits until it has gone
+  unanswered for 10 seconds. The command line's `orchard install` waits the
+  same.
 - The installer's account screen shows the lock screen PIN fields only when
   the system being installed uses a PIN. Without one, the password alone
   finishes the screen.

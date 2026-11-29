@@ -14,6 +14,10 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
+/// How long a device in normal mode may go unanswered after it is plugged
+/// in before it counts as not responding.
+const UNRESPONSIVE_AFTER: Duration = Duration::from_secs(10);
+
 /// How the installer runs.
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -455,6 +459,12 @@ impl<O: Observer> Driver<O> {
         let (asked_tx, asked_rx) = mpsc::channel::<(String, std::result::Result<crate::lockdown::Answers, String>)>();
         let mut asking = std::collections::BTreeSet::new();
         let mut unresponsive = false;
+        // Since when each device in normal mode has been plugged in, and
+        // which of them failed to answer: a device that was just plugged in
+        // fails the first questions while usbmuxd and iPadOS set up, which
+        // is not yet "not responding".
+        let mut plugged_since: std::collections::BTreeMap<String, Instant> = std::collections::BTreeMap::new();
+        let mut failed = std::collections::BTreeSet::new();
         // The devices the flow was last told about (Event::Others).
         let mut others_told: Vec<orchard_flow::Other> = Vec::new();
         // Sightings in normal or recovery mode wait a moment: a device passes
@@ -497,6 +507,7 @@ impl<O: Observer> Driver<O> {
                                 Ok(answers) => watcher.learn(&udid, answers),
                                 // usbmuxd may not have it yet: ask again in a while.
                                 Err(e) => {
+                                    failed.insert(udid.clone());
                                     if lockdown_logged.insert(udid.clone()) {
                                         self.observer.problem(&format!("lockdown: {e} (retrying)"));
                                     }
@@ -517,10 +528,18 @@ impl<O: Observer> Driver<O> {
                                 });
                             }
                         }
-                        // An iPad running iPadOS that was asked and never answered.
-                        let silent = devices.iter().any(|d| {
-                            d.mode == orchard_usb::Mode::Normal
-                                && d.identity.udid.as_deref().is_some_and(|u| !watcher.knows(u) && lockdown_logged.contains(u))
+                        // A device unplugged starts again when it comes back.
+                        let plugged: std::collections::BTreeSet<String> =
+                            devices.iter().filter(|d| d.mode == orchard_usb::Mode::Normal).filter_map(|d| d.identity.udid.clone()).collect();
+                        plugged_since.retain(|u, _| plugged.contains(u));
+                        failed.retain(|u| plugged.contains(u));
+                        for udid in &plugged {
+                            plugged_since.entry(udid.clone()).or_insert_with(Instant::now);
+                        }
+                        // An iPad running iPadOS that was asked, never answered,
+                        // and has been plugged in for longer than it takes to answer.
+                        let silent = plugged.iter().any(|u| {
+                            !watcher.knows(u) && failed.contains(u) && plugged_since.get(u).is_some_and(|t| t.elapsed() >= UNRESPONSIVE_AFTER)
                         });
                         if silent != unresponsive {
                             unresponsive = silent;
