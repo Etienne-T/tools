@@ -21,6 +21,10 @@ permissions:
 env:
   CARGO_INCREMENTAL: '0'
   CARGO_TERM_COLOR: never
+  # As in test.yml: the build cache's key covers every CARGO_ variable, so
+  # the workflows share caches only with the same ones.
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
 
 jobs:
   companion:
@@ -82,6 +86,11 @@ jobs:
           rustup target add x86_64-apple-darwin --toolchain 1.98.0
 
       - uses: Swatinem/rust-cache@f13886b937689c021905a6b90929199931d60db1 # v2.8.1
+        with:
+          # A pull request restores what Test saved on main; a tag what the
+          # nightly saved, its release build.
+          shared-key: ${{ github.event_name == 'pull_request' && 'test' || 'release' }}
+          save-if: ${{ github.event_name != 'pull_request' }}
 
       # orchard's board data: a test reads every board's firmware recipe, so a
       # step orchard gains and the installer lacks fails here, not at a tester.
@@ -184,6 +193,11 @@ jobs:
           rustup toolchain install 1.98.0 --profile minimal
 
       - uses: Swatinem/rust-cache@f13886b937689c021905a6b90929199931d60db1 # v2.8.1
+        with:
+          # A pull request restores what Test saved on main; a tag what the
+          # nightly saved, its release build.
+          shared-key: ${{ github.event_name == 'pull_request' && 'test' || 'release' }}
+          save-if: ${{ github.event_name != 'pull_request' }}
 
       # orchard's board data: a test reads every board's firmware recipe, so a
       # step orchard gains and the installer lacks fails here, not at a tester.

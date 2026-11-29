@@ -67,6 +67,9 @@ jobs:
         run: rustup toolchain install 1.98.0 --profile minimal
 
       - uses: Swatinem/rust-cache@f13886b937689c021905a6b90929199931d60db1 # v2.8.1
+        with:
+          # Restored by pull requests (release.yml), which never run on main.
+          shared-key: test
 
       # Without the iPad companion, which only a release carries: the
       # installer builds without one (crates/runtime/build.rs).
