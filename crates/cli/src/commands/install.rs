@@ -1595,10 +1595,13 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
                     shared.offer_retry(&mut out, "try again");
                 }
             }
-            State::WaitPwned { failed, .. } => {
+            State::WaitPwned { failed, restarting, .. } => {
                 if first {
                     pwned_failed = 0;
                     out.term.live(None);
+                    if *restarting {
+                        out.sub(orchard_flow::for_device("Your iPad restarts normally first. Wait for it, then use your board."));
+                    }
                     out.event(json!({"event": "needs", "action": "pwned-dfu"}));
                     out.sub(orchard_flow::for_device("Put your iPad in pwned DFU mode with your board."));
                     out.term.live_restart(vec![s("Waiting for it in pwned DFU mode", SUB)]);

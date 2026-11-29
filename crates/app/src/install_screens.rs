@@ -653,7 +653,7 @@ fn dfu_again(installer: &mut Installer, device: &orchard_flow::Device, why: orch
 }
 
 /// 10.4, 10.5: the user brings the device into pwned DFU mode with a board.
-fn wait_pwned(device: &orchard_flow::Device, failed: u32, locked: bool, cx: &mut Context<Installer>) -> Div {
+fn wait_pwned(device: &orchard_flow::Device, failed: u32, restarting: bool, cx: &mut Context<Installer>) -> Div {
     const STEPS: &[Step] = &[Step { parts: &[Part::Text("Use your usbliter8 board. This window moves on by itself.")], duration: None }];
     let head = div()
         .flex()
@@ -668,11 +668,9 @@ fn wait_pwned(device: &orchard_flow::Device, failed: u32, locked: bool, cx: &mut
             div().w_full().text_size(px(13.)).line_height(px(19.)).text_color(c(AMBER)).child(orchard_flow::for_device("That didn't work. Your iPad started iPadOS again. Try again with your usbliter8 board.")),
         );
     }
-    // Locked, or not trusted yet: the installer keeps asking it meanwhile.
-    if locked {
-        panel = panel.child(
-            div().w_full().text_size(px(13.)).line_height(px(19.)).text_color(c(AMBER)).child(orchard_flow::for_device("Unlock your iPad and tap Trust, so the installer can restart it.")),
-        );
+    // Out of the helper's iOS first: a board doesn't take it from there.
+    if restarting {
+        panel = panel.child(div().w_full().text_size(px(13.)).line_height(px(19.)).text_color(c(AMBER)).child(orchard_flow::for_device("Your iPad restarts normally first. Wait for it, then use your board.")));
     }
     column().child(head).child(panel.child(steps_natural(STEPS))).child(trouble_link(cx))
 }
@@ -1238,7 +1236,7 @@ pub fn text_column(installer: &mut Installer, cx: &mut Context<Installer>) -> Op
             helper_failed(reason, connected, cx).into_any_element()
         }
         State::HelperSteps { .. } => helper_steps(cx).into_any_element(),
-        State::WaitPwned { device, failed, .. } => wait_pwned(device, *failed, installer.flow.enter_problem.is_some(), cx).into_any_element(),
+        State::WaitPwned { device, failed, restarting, .. } => wait_pwned(device, *failed, *restarting, cx).into_any_element(),
         State::ChooseSplit { layout, omarchy_gb, approved, .. } => {
             installer.layout = Some(layout.clone());
             if layout.max_omarchy_gb() < MIN_OMARCHY_GB {

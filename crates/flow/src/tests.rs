@@ -530,8 +530,8 @@ fn a_device_back_in_ios_while_the_install_system_starts_is_a_failed_start() {
     let phone = on(xr(), "18.3.2");
     let waiting = State::CreateAccount { device: phone.clone(), account: Account::default(), env: None, erase_approved: false, slow: false };
     let (flow, e) = step(app, Flow { state: waiting, ..Flow::new() }, seen(phone.clone(), UsbMode::Normal));
-    assert!(matches!(flow.state, State::WaitPwned { failed: 1, .. }), "{:?}", flow.state);
-    assert_eq!(e.last(), Some(&Effect::EnterRecovery(phone.id)));
+    assert!(matches!(flow.state, State::WaitPwned { failed: 1, restarting: false, .. }), "{:?}", flow.state);
+    assert!(!e.iter().any(|e| matches!(e, Effect::EnterRecovery(_) | Effect::RestartIpad)), "{e:?}");
 }
 
 #[test]
@@ -541,8 +541,11 @@ fn a_device_only_a_board_gets_into_waits_for_pwned_dfu_however_often() {
     let ctx = Ctx { at: Some(UsbMode::Normal), ..Ctx::default() };
     let done = State::SplitDone { device: phone.clone(), omarchy_gb: 32 };
     let (s, e) = update_with(app, &ctx, done, Event::Continue);
-    assert_eq!(e, vec![Effect::EnterRecovery(phone.id.clone())], "out of iOS, where the board can't take it");
-    assert!(matches!(s, State::WaitPwned { failed: 0, left: false, .. }));
+    assert_eq!(e, vec![Effect::RestartIpad], "out of the helper's iOS, where the board can't take it");
+    assert!(matches!(s, State::WaitPwned { failed: 0, left: false, restarting: true, .. }));
+    // Its own restart is no try.
+    let s = run(app, s, vec![Event::Detached { id: phone.id.clone() }, seen(phone.clone(), UsbMode::Normal)]).0;
+    assert!(matches!(s, State::WaitPwned { failed: 0, left: false, restarting: false, .. }));
     assert_eq!(kind(app, &s), ScreenKind::WaitPwned);
     assert!(crate::timeout(&s).is_none());
     // Whatever it passes through on its way is no result.
@@ -551,7 +554,7 @@ fn a_device_only_a_board_gets_into_waits_for_pwned_dfu_however_often() {
     // iOS again: that try didn't work. And again.
     let (s, e) = run(app, s, vec![seen(phone.clone(), UsbMode::Normal)]);
     assert!(matches!(s, State::WaitPwned { failed: 1, left: false, .. }));
-    assert_eq!(e, vec![Effect::EnterRecovery(phone.id.clone())], "into recovery mode again for the next try");
+    assert!(e.is_empty(), "the board takes it from iOS: nothing is restarted");
     let s = run(app, s, vec![seen(phone.clone(), UsbMode::Normal), Event::Detached { id: phone.id.clone() }, seen(phone.clone(), UsbMode::Normal)]).0;
     assert!(matches!(s, State::WaitPwned { failed: 2, .. }));
     // Pwned DFU mode: the install.
@@ -1634,8 +1637,7 @@ fn the_launcher_gets_the_same_entry_and_run() {
     assert_eq!(kind(app, &s), ScreenKind::Launching);
     // A device only a board gets into: the launcher waits for pwned DFU mode.
     let (s, e) = run(app, State::start(), vec![seen(on(xr(), "18.3.2"), UsbMode::Normal), Event::Continue]);
-    assert_eq!(e, vec![Effect::EnterRecovery(xr().id)]);
-    assert!(matches!(s, State::WaitPwned { .. }));
+    assert!(e.is_empty() && matches!(s, State::WaitPwned { restarting: false, .. }));
     assert_eq!(update(app, s, seen(xr(), UsbMode::PwnedDfu)).1, vec![Effect::ListEntries(xr().id)]);
 }
 

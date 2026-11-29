@@ -716,7 +716,9 @@ pub fn overlay(installer: &Installer, cx: &mut Context<Installer>) -> Option<Any
         crate::DialogKind::SshInfo => crate::install_screens::ssh_dialog(installer, &focus, cx),
         crate::DialogKind::Details => crate::details::dialog(installer, &focus, cx),
         crate::DialogKind::Skip => {
-            let restarts = matches!(installer.flow.state, State::Found { mode: orchard_flow::UsbMode::Normal, .. });
+            // Out of iOS the install begins with a restart, except where a
+            // board of the user's takes the device as it is.
+            let restarts = matches!(&installer.flow.state, State::Found { device, mode: orchard_flow::UsbMode::Normal, .. } if !device.routes.needs_pwned());
             skip_dialog(restarts, &focus, cx)
         }
         crate::DialogKind::WhySignIn => crate::install_screens::why_sign_in_dialog(installer, &focus, cx),

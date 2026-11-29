@@ -316,7 +316,9 @@ pub enum State {
     /// The user brings the device into pwned DFU mode with a board of their
     /// own. `failed`: how often it came back in iOS instead. `left`: it has
     /// left iOS since.
-    WaitPwned { device: Device, why: Again, failed: u32, left: bool },
+    /// `restarting`: the installer restarts the device normally first, out
+    /// of the helper's iOS, where a board can't take it.
+    WaitPwned { device: Device, why: Again, failed: u32, left: bool, restarting: bool },
     // Install
     CreateAccount {
         device: Device,
@@ -870,7 +872,7 @@ fn step_inner(app: App, mut flow: Flow, event: Event) -> (Flow, Vec<Effect>) {
             return (flow, out);
         }
         // The restart into recovery mode didn't go out (no run from there yet).
-        Event::RecoveryFailed(why) if matches!(flow.state, State::DfuAgain { recovery: None, .. } | State::WaitPwned { .. }) => {
+        Event::RecoveryFailed(why) if matches!(flow.state, State::DfuAgain { recovery: None, .. }) => {
             flow.enter_problem = Some(why);
             return (flow, out);
         }
@@ -1056,7 +1058,7 @@ fn step_inner(app: App, mut flow: Flow, event: Event) -> (Flow, Vec<Effect>) {
     if !matches!(flow.state, State::DfuAgain { .. }) {
         flow.start_problem = None;
     }
-    if !matches!(flow.state, State::DfuAgain { recovery: None, seen: Some(UsbMode::Normal), .. } | State::WaitPwned { left: false, .. }) {
+    if !matches!(flow.state, State::DfuAgain { recovery: None, seen: Some(UsbMode::Normal), .. }) {
         flow.enter_problem = None;
     }
     // The tool's attempts and log belong to the start under way, and stay
@@ -1464,6 +1466,11 @@ fn update_plain(app: App, ctx: &Ctx, state: State, event: Event) -> (State, Vec<
         // split is chosen anew; the split screen shows why it stopped.
         (S::Splitting { device, link: Link::Up, .. }, E::SplitFinished { ok: false }) => (S::WaitingForIpados { device, slow: false }, none()),
         (S::Splitting { device, .. }, E::SplitFinished { ok: false }) => to_dfu(device, Again::CheckSplit, ctx.at),
+        // A device only a board gets into: the board doesn't take it from
+        // the helper's (jailbroken) iOS, so it is restarted normally first.
+        (S::SplitDone { device, .. }, E::Continue) if device.routes.needs_pwned() => {
+            (S::WaitPwned { device, why: Again::Install, failed: 0, left: false, restarting: true }, vec![Effect::RestartIpad])
+        }
         (S::SplitDone { device, .. }, E::Continue) => to_dfu(device, Again::Install, ctx.at),
         (_, E::SplitRunning { device, omarchy_gb }) => (S::Splitting { device, omarchy_gb, link: Link::Lost, reopened: true }, none()),
 
@@ -1493,16 +1500,18 @@ fn update_plain(app: App, ctx: &Ctx, state: State, event: Event) -> (State, Vec<
         (S::DfuAgain { device, why, seen: Some(UsbMode::Dfu), recovery: None, .. }, E::Continue) => reached_dfu(app, device, why),
         (S::WaitPwned { device: d, why, .. }, E::Attached { device, mode: UsbMode::PwnedDfu }) if d.id == device.id => reached_dfu(app, carried(&d, device), why),
         // iOS again after it had left: that try didn't work.
-        (S::WaitPwned { device: d, why, failed, left }, E::Attached { device, mode: UsbMode::Normal }) if d.id == device.id => {
-            // Back in iOS after a try: into recovery mode again for the next.
-            let effects = if left { vec![Effect::EnterRecovery(device.id.clone())] } else { none() };
-            (S::WaitPwned { device: carried(&d, device), why, failed: failed + u32::from(left), left: false }, effects)
+        (S::WaitPwned { device: d, why, failed, left, restarting }, E::Attached { device, mode: UsbMode::Normal }) if d.id == device.id => {
+            // The installer's own restart is no try.
+            let tried = left && !restarting;
+            (S::WaitPwned { device: carried(&d, device), why, failed: failed + u32::from(tried), left: false, restarting: restarting && !left }, none())
         }
         // Anything on the way there is not a result.
-        (S::WaitPwned { device: d, why, failed, .. }, E::Attached { device, .. }) if d.id == device.id => {
-            (S::WaitPwned { device: carried(&d, device), why, failed, left: true }, none())
+        (S::WaitPwned { device: d, why, failed, restarting, .. }, E::Attached { device, .. }) if d.id == device.id => {
+            (S::WaitPwned { device: carried(&d, device), why, failed, left: true, restarting }, none())
         }
-        (S::WaitPwned { device, why, failed, .. }, E::Detached { id }) if device.id == id => (S::WaitPwned { device, why, failed, left: true }, none()),
+        (S::WaitPwned { device, why, failed, restarting, .. }, E::Detached { id }) if device.id == id => {
+            (S::WaitPwned { device, why, failed, left: true, restarting }, none())
+        }
 
         // ---- Install ----
         (S::CreateAccount { device, env, erase_approved, slow, .. }, E::EditAccount(account)) => {
@@ -1714,15 +1723,11 @@ fn dfu_round(device: Device, why: Again, at: Option<UsbMode>) -> State {
 /// into pwned DFU mode.
 fn to_dfu(device: Device, why: Again, at: Option<UsbMode>) -> (State, Vec<Effect>) {
     if why.installs() && device.routes.needs_pwned() {
-        // Out of iOS first, into recovery mode: the user's board takes the
-        // device from there, not from a running (jailbroken) iOS.
-        let effects = match at {
-            Some(UsbMode::Normal) => vec![Effect::EnterRecovery(device.id.clone())],
-            _ => Vec::new(),
-        };
-        // Back in iOS after a start that didn't work: that try counts.
+        // The user's board takes the device as it is, running iOS: nothing
+        // is restarted. Back in iOS after a start that didn't work, that
+        // try counts.
         let failed = u32::from(matches!(why, Again::Retry | Again::RetryPrepare) && at == Some(UsbMode::Normal));
-        return (State::WaitPwned { device, why, failed, left: at != Some(UsbMode::Normal) }, effects);
+        return (State::WaitPwned { device, why, failed, left: at != Some(UsbMode::Normal), restarting: false }, Vec::new());
     }
     let id = device.id.clone();
     let effects = match at {
