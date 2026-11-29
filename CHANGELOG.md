@@ -9,6 +9,12 @@ and fails if it is missing or empty.
 
 ## [Unreleased]
 
+### Command line
+
+- `orchard resize --checkra1n` no longer stops with "usbmuxd is not running"
+  on Linux systems that stop usbmuxd while no device runs iOS (Fedora does):
+  the wait for iOS goes on until usbmuxd is back.
+
 ## [0.3.1] - 2026-11-30
 
 ### Command line
