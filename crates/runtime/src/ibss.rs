@@ -186,9 +186,9 @@ fn fresh_dfu_after_gaster(session: &mut Session<Host>, say: &mut dyn FnMut(&str)
         wait_marked(session, deadline, "while it connected again")?;
     }
     // The old connection is gone at once; the new one follows within a
-    // fraction of a second.
+    // fraction of a second, given the same wait again.
     std::thread::sleep(Duration::from_millis(250));
-    wait_marked(session, deadline.max(Instant::now() + Duration::from_secs(10)), "after its new DFU session")?;
+    wait_marked(session, Instant::now() + crate::flags::gaster_reconnect(), "after its new DFU session")?;
     if waited {
         say(&format!("The boot ROM is back after {:.1} s", start.elapsed().as_secs_f64()));
     }
