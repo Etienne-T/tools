@@ -1416,6 +1416,7 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
     orchard_flow::set_system_name(&release.name);
     let name = release.name.clone();
     let user = release.account_user.clone().unwrap_or_else(|| "user".into());
+    let wants_pin = release.account_pin;
     out.term.live(None);
     out.event(json!({"event": "release", "name": name, "version": release.version}));
     out.term.line(vec![s("Orchard Installer", TITLE), s(" · ", MUTED), s(format!("{name} {}", release.version), BLUE)]);
@@ -1817,10 +1818,10 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
                         out.ok(format!("{} in DFU mode", flow.state.device().map(|d| d.name.as_str()).unwrap_or("Your device")));
                         shared.waiting.shown = false;
                     }
-                    let Some(account) = make_account(&mut out, &user, password.clone(), pin.clone(), args) else {
+                    let Some(account) = make_account(&mut out, &user, password.clone(), pin.clone().filter(|_| wants_pin), wants_pin, args) else {
                         send(Event::Quit);
                         std::thread::sleep(Duration::from_secs(1));
-                        return finish(&mut out, Exit::NeedsInput, "needs-input", "--password-file/--pin-file");
+                        return finish(&mut out, Exit::NeedsInput, "needs-input", if wants_pin { "--password-file/--pin-file" } else { "--password-file" });
                     };
                     ssh_chosen = account.ssh;
                     send(Event::EditAccount(account));
@@ -1964,8 +1965,9 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
     }
 }
 
-/// The account from the flags or the prompts (T.6), checked as the window checks it.
-fn make_account(out: &mut Out, user: &str, password: Option<String>, pin: Option<String>, args: &InstallArgs) -> Option<orchard_flow::Account> {
+/// The account from the flags or the prompts (T.6), checked as the window checks it;
+/// the PIN only where the release asks for one (WANTS_PIN).
+fn make_account(out: &mut Out, user: &str, password: Option<String>, pin: Option<String>, wants_pin: bool, args: &InstallArgs) -> Option<orchard_flow::Account> {
     out.term.blank();
     out.heading("Create your account", Some(orchard_flow::for_device("Your iPad is getting ready in the meantime.").into()));
     if cfg!(target_os = "macos") {
@@ -1974,7 +1976,11 @@ fn make_account(out: &mut Out, user: &str, password: Option<String>, pin: Option
     out.term.blank();
     out.term.line(vec![s(format!("  {:<19}", "Username"), SUB), s(user, FG)]);
     let password = secret_pair(out, "Password", "Repeat password", "--password-file", password, "password", |p| (p.chars().count() >= 8).then_some(()).ok_or("The password needs 8 or more characters"))?;
-    let pin = secret_pair(out, "Lock screen PIN", "Repeat PIN", "--pin-file", pin, "PIN", |p| (p.len() == 6 && p.bytes().all(|b| b.is_ascii_digit())).then_some(()).ok_or("The PIN needs exactly 6 digits"))?;
+    let pin = if wants_pin {
+        secret_pair(out, "Lock screen PIN", "Repeat PIN", "--pin-file", pin, "PIN", |p| (p.len() == 6 && p.bytes().all(|b| b.is_ascii_digit())).then_some(()).ok_or("The PIN needs exactly 6 digits"))?
+    } else {
+        String::new()
+    };
     let ssh = if args.ssh {
         true
     } else if args.no_ssh || !out.term.tty {
@@ -1988,7 +1994,7 @@ fn make_account(out: &mut Out, user: &str, password: Option<String>, pin: Option
         }
         yes
     };
-    Some(orchard_flow::Account { username: user.to_owned(), password: password.clone(), password_again: password, pin: pin.clone(), pin_again: pin, ssh })
+    Some(orchard_flow::Account { username: user.to_owned(), password: password.clone(), password_again: password, pin: pin.clone(), pin_again: pin, ssh, pin_asked: wants_pin })
 }
 
 /// A password or PIN from its flag, or asked twice until both match and CHECK passes.

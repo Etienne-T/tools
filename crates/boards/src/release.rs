@@ -32,6 +32,9 @@ pub struct Release {
     /// The account user the release creates; the installer asks for its
     /// password and PIN.
     pub account_user: Option<String>,
+    /// Whether the release asks for a lock screen PIN (`pin` under
+    /// `[install.account]`); without that table, as it always was.
+    pub account_pin: bool,
     /// `[install.account]` as the release states it, for the install plan.
     pub account: Option<serde_json::Value>,
     /// The boot entry's kernel command line, when the release sets one.
@@ -178,6 +181,7 @@ pub fn parse_release(text: &str, base: &str) -> Result<Release> {
         .get("install")
         .and_then(|i| i.get("account"))
         .and_then(|a| serde_json::to_value(a).ok());
+    let account_pin = account.as_ref().and_then(|a| a.get("pin")).and_then(serde_json::Value::as_bool).unwrap_or(true);
     let cmdline = doc.get("cmdline").and_then(toml::Value::as_str).map(str::to_owned);
     let base = doc
         .get("install")
@@ -192,6 +196,7 @@ pub fn parse_release(text: &str, base: &str) -> Result<Release> {
         name: string(&doc, "name")?,
         version: string(&doc, "version")?,
         account_user,
+        account_pin,
         root: receipt(root)?,
         root_map: receipt(table(root, "map")?)?,
         pongo: doc.get("pongo").and_then(toml::Value::as_table).map(receipt).transpose()?,
@@ -251,6 +256,9 @@ mod tests {
         let rel = parse_release(&release(), "https://x/").unwrap();
         assert_eq!((rel.name.as_str(), rel.version.as_str()), ("Omarchy A", "0.3.2"));
         assert_eq!(rel.account_user.as_deref(), Some("tablet"));
+        assert!(rel.account_pin);
+        let no_pin = release().replace("\"user\" = \"tablet\"\n", "\"user\" = \"tablet\"\n\"pin\" = false\n");
+        assert!(!parse_release(&no_pin, "https://x/").unwrap().account_pin);
         assert_eq!(rel.platform_for("j71b").unwrap().layer.url, "https://example/platform-apple-16k.tar.gz");
         assert!(rel.platform_for("j71").is_none());
     }

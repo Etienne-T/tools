@@ -67,7 +67,9 @@ fn main() {
 
     let handle = driver::start(options, Printer { app, last: String::new() }).unwrap_or_else(|e| fail(e));
     // The account user the release creates.
-    let username = handle.executor.release().ok().and_then(|r| r.account_user).unwrap_or_else(|| "user".into());
+    let release = handle.executor.release().ok();
+    let pin_asked = release.as_ref().is_none_or(|r| r.account_pin);
+    let username = release.and_then(|r| r.account_user).unwrap_or_else(|| "user".into());
     for line in std::io::stdin().lines().map_while(Result::ok) {
         let words: Vec<&str> = line.split_whitespace().collect();
         let event = match words.as_slice() {
@@ -78,6 +80,7 @@ fn main() {
                 pin: (*pin).into(),
                 pin_again: (*pin).into(),
                 ssh: false,
+                pin_asked,
             }),
             ["e"] => Event::Approve(true),
             ["c"] => Event::Continue,
