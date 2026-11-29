@@ -969,8 +969,9 @@ impl Shared {
         }
         waiting_keys(out, &mut self.waiting, self.wait, &typed, self.guided.is_some());
         let mut events = self.guided.as_ref().map(|g| recovery_events(&g.run.phase, &typed)).unwrap_or_default();
+        // The key stays until the step changes: a try the flow doesn't
+        // take (the device is off the cable) can be made again.
         if self.retry_key && typed.iter().any(|k| matches!(k, 'r' | 'R')) {
-            self.retry_key = false;
             events.push(Event::Retry);
         }
         events

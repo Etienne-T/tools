@@ -750,11 +750,16 @@ pub fn why_sign_in_dialog(_installer: &Installer, focus: &gpui::FocusHandle, cx:
 }
 
 /// 7.7: signing or installing the helper app failed, with why.
-fn helper_failed(reason: &str, cx: &mut Context<Installer>) -> Div {
+fn helper_failed(reason: &str, connected: bool, cx: &mut Context<Installer>) -> Div {
+    // Off the cable there is nothing to try on: the button waits for it.
+    let mut again = actions().child(gated("try-again", "Try again", connected, Event::Retry, cx));
+    if !connected {
+        again = again.child(div().ml(px(16.)).text_size(px(13.)).text_color(c(AMBER)).child(orchard_flow::for_device("Your iPad isn't connected. Plug it back in and unlock it.")));
+    }
     column()
         .child(header("The helper app couldn't be installed", orchard_flow::for_device("Your iPad and its data weren't touched."), RED))
         .child(div().w_full().font_family(MONO).text_size(px(12.)).line_height(px(18.)).text_color(c(SUBTITLE)).child(orchard_flow::for_device(reason).to_owned()))
-        .child(actions().child(primary("try-again", "Try again", 18., 9., Event::Retry, cx)))
+        .child(again)
 }
 
 /// 7.8: the helper app is on the device; the rest is the user's there.
@@ -1222,7 +1227,10 @@ pub fn text_column(installer: &mut Installer, cx: &mut Context<Installer>) -> Op
         State::HelperInstalling { .. } => helper_installing(installer, cx).into_any_element(),
         State::HelperSignIn { problem, busy, .. } => helper_sign_in(installer, false, problem.as_deref(), *busy, cx).into_any_element(),
         State::HelperCode { problem, busy, .. } => helper_sign_in(installer, true, problem.as_deref(), *busy, cx).into_any_element(),
-        State::HelperInstallFailed { reason, .. } => helper_failed(reason, cx).into_any_element(),
+        State::HelperInstallFailed { reason, .. } => {
+            let connected = matches!(installer.flow.at, Some((_, orchard_flow::UsbMode::Normal)));
+            helper_failed(reason, connected, cx).into_any_element()
+        }
         State::HelperSteps { .. } => helper_steps(cx).into_any_element(),
         State::WaitPwned { device, failed, .. } => wait_pwned(device, *failed, cx).into_any_element(),
         State::ChooseSplit { layout, omarchy_gb, approved, .. } => {

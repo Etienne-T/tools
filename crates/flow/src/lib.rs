@@ -1365,7 +1365,8 @@ fn update_plain(app: App, ctx: &Ctx, state: State, event: Event) -> (State, Vec<
         }
         (S::HelperInstalling { device }, E::HelperInstalled) => (S::HelperSteps { device }, none()),
         (S::HelperInstalling { device }, E::HelperFailed(reason)) => (S::HelperInstallFailed { device, reason }, none()),
-        (S::HelperInstallFailed { device, .. }, E::Retry) => helper_setup(device),
+        // Again only with the device there, running iOS.
+        (S::HelperInstallFailed { device, .. }, E::Retry) if ctx.at == Some(UsbMode::Normal) => helper_setup(device),
         // "Install the app again": it got lost on the device.
         (S::HelperSteps { device }, E::Retry) => {
             let id = device.id.clone();

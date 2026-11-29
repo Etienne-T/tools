@@ -434,7 +434,9 @@ fn dopamine_signs_in_only_when_needed_then_waits_for_the_helper_app() {
     // It fails: the reason, and again.
     let (failed, _) = update(app, s.clone(), Event::HelperFailed("no room".into()));
     assert_eq!(view(app, &failed).1, ScreenKind::HelperInstallFailed);
-    assert_eq!(update(app, failed, Event::Retry).1, vec![Effect::InstallHelper(phone.id.clone())]);
+    // Again only with the device there: off the cable the button waits.
+    assert_eq!(update(app, failed.clone(), Event::Retry).1, vec![]);
+    assert_eq!(update_with(app, &dopamine(), failed, Event::Retry).1, vec![Effect::InstallHelper(phone.id.clone())]);
     // The steps on the device: it restarts for Developer Mode; no time limit.
     let (s, _) = update(app, s, Event::HelperInstalled);
     assert!(crate::timeout(&s).is_none());
