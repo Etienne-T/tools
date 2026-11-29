@@ -32,6 +32,40 @@ and fails if it is missing or empty.
   route): where the device drops off USB after the exploit and stays away,
   its port is switched off and on again, as with palera1n. checkra1n's start
   for `resize --checkra1n` keeps the other CPU cores busy with `--busy-cpu`.
+- `resize --checkra1n` follows a restart: when Resize APFS renames iOS's update
+  snapshot and restarts the device, the command asks for DFU mode, starts it with
+  checkra1n again and puts the app back, instead of waiting for an answer that
+  cannot come.
+
+### Installer and launcher
+
+- The installer and the launcher start from a device that runs iOS or iPadOS:
+  plug it in, unlock it, tap Trust. They restart it into recovery mode
+  themselves and guide the few seconds of buttons from there; the same
+  before the install. A device already in DFU, pwned DFU or recovery mode is
+  taken as it is.
+- "Found your iPad" names the model, the iOS or iPadOS version and the mode,
+  and says what comes next. Where the version can't be read (DFU and
+  recovery mode) it asks whether it is 15 or later.
+- Options, beside Continue: what starts the resize helper (palera1n,
+  checkra1n or Dopamine) and what starts the system (palera1n, checkra1n or
+  iBSS), the palera1n version, and on Linux the wait before the USB port
+  reset and keeping the CPU cores busy.
+- Dopamine as the resize helper, the only one on A12 chips: the window signs
+  the helper app with your Apple ID (it asks for it where Xcode has none),
+  installs it and waits while you turn on Developer Mode and open it.
+- A12 devices: the install and the launcher wait for the device in pwned DFU
+  mode, which a usbliter8 board brings it into.
+- Starting your iPad is one screen; "Reconnect the cable" appears only after
+  the start has stalled for 30 seconds.
+- `orchard install --json` and `orchard launch --json`: the state before a
+  device is connected is `connect` (it was `waiting-for-dfu`), and several
+  devices are `several`.
+
+## [0.2.0] - 2026-11-29
+
+### Command line
+
 - Firmware recipes can extract the A7's GPU firmware: step
   `agx-g3-ldr-from-kernelcache@1` takes AGXFirmwareKextG3's META LDR from an
   iOS 12 kernelcache, found as the A8's is (the A7 boards' recipes in orchard
@@ -118,29 +152,6 @@ and fails if it is missing or empty.
 - Bundle identifiers are under `org.orchardlinux`.
 - The window's log is the same run log as the command line's, with the
   tools' output in it.
-- The installer and the launcher start from a device that runs iOS or iPadOS:
-  plug it in, unlock it, tap Trust. They restart it into recovery mode
-  themselves and guide the few seconds of buttons from there; the same
-  before the install. A device already in DFU, pwned DFU or recovery mode is
-  taken as it is.
-- "Found your iPad" names the model, the iOS or iPadOS version and the mode,
-  and says what comes next. Where the version can't be read (DFU and
-  recovery mode) it asks whether it is 15 or later.
-- Options, beside Continue: what starts the resize helper (palera1n,
-  checkra1n or Dopamine) and what starts the system (palera1n, checkra1n or
-  iBSS), the palera1n version, and on Linux the wait before the USB port
-  reset and keeping the CPU cores busy.
-- Dopamine as the resize helper, the only one on A12 chips: the window signs
-  the helper app with your Apple ID (it asks for it where Xcode has none),
-  installs it and waits while you turn on Developer Mode and open it.
-- A12 devices: the install and the launcher wait for the device in pwned DFU
-  mode, which a usbliter8 board brings it into.
-- Starting your iPad is one screen; "Reconnect the cable" appears only after
-  the start has stalled for 30 seconds.
-- `orchard install --json` and `orchard launch --json`: the state before a
-  device is connected is `connect` (it was `waiting-for-dfu`), and several
-  devices are `several`.
-
 ## [0.1.5] - 2026-11-25
 
 Releases up to 0.1.5 have no changelog entries; their notes are on the

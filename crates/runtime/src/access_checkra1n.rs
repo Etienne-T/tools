@@ -9,6 +9,10 @@
 //!   5. afterwards stops the helper and takes the app off again, once the
 //!      helper says no resize runs.
 //!
+//! The app may restart the device (after renaming iOS's update snapshot to
+//! orig-fs, as checkra1n's Install Cydia does); the session then starts over
+//! with checkra1n.
+//!
 //! Everything goes to the data partition, never the system partition, and
 //! only `sh`, `mkdir`, `cat`, `chmod`, `rm` and `kill` are used on the
 //! device. The sequence and the device-side commands are resize-apfs's
@@ -346,14 +350,55 @@ impl Companion {
     }
 }
 
+/// What the person said, or that they need not say anything.
+pub enum Asked {
+    /// They have finished: the app comes off the device.
+    Done,
+    /// The device restarted without checkra1n while they were asked.
+    Restarted,
+}
+
+/// What a device that restarted is told: the app restarts it after renaming
+/// iOS's update snapshot to orig-fs, and only a new checkra1n start brings
+/// the app back to remove it.
+const RESTARTED: &str = "The device restarted, as the app said it would. Put it in DFU mode: checkra1n starts it again, and Resize APFS then offers to remove orig-fs.";
+
+/// The device runs iOS but refuses checkra1n's SSH port: it restarted
+/// without checkra1n. A device that is not listed (restarting, unplugged)
+/// or does not answer (locked) is not that, or not yet.
+fn checkra1n_gone(udid: &str) -> bool {
+    let listed = usbmux::devices(Path::new(usbmux::SOCKET))
+        .map(|devices| devices.iter().any(|d| d.usb && d.udid.replace('-', "") == udid.to_ascii_lowercase().replace('-', "")))
+        .unwrap_or(false);
+    listed && refused(&usbmux::connect(Path::new(usbmux::SOCKET), udid, SSH_PORT))
+}
+
+/// Whether a connection to a device listed a moment ago was refused: "not
+/// found" is then the port, not the device. A locked device times out instead.
+fn refused<T>(connected: &Result<T>) -> bool {
+    matches!(connected, Err(e) if e.code == Code::NotFound)
+}
+
 /// Starts iOS on the device in DFU mode with checkra1n, puts the app there
-/// for one session, and takes it off again once `done` returns: `done`
-/// waits for the person to say they have finished, and is asked again when
-/// a resize still runs. `say` is told each step.
-pub fn run(executor: &Executor, app: &Older, say: &dyn Fn(&str), done: &mut dyn FnMut() -> Result<()>) -> Result<()> {
+/// for one session, and takes it off again once `done` returns `Done`:
+/// `done` waits for the person to say they have finished, watching `gone`
+/// meanwhile, and is asked again when a resize still runs. A device that
+/// restarts without checkra1n (after the app renamed iOS's snapshot) starts
+/// over with checkra1n. `say` is told each step.
+pub fn run(executor: &Executor, app: &Older, say: &dyn Fn(&str), done: &mut dyn FnMut(&dyn Fn() -> bool) -> Result<Asked>) -> Result<()> {
     if !app.app.iter().any(|(path, _)| path == "ResizeAPFS") {
         return Err(Error::new(Code::Format, "the release's app for iOS 12 to 14 has no executable"));
     }
+    loop {
+        match round(executor, app, say, done)? {
+            Asked::Done => return Ok(()),
+            Asked::Restarted => say(RESTARTED),
+        }
+    }
+}
+
+/// One checkra1n start and one session.
+fn round(executor: &Executor, app: &Older, say: &dyn Fn(&str), done: &mut dyn FnMut(&dyn Fn() -> bool) -> Result<Asked>) -> Result<Asked> {
     say("Starting iOS with checkra1n");
     let udid = start_ios(executor)?;
     say("iOS is up; copying Resize APFS");
@@ -391,7 +436,10 @@ pub fn run(executor: &Executor, app: &Older, say: &dyn Fn(&str), done: &mut dyn 
 
     // Cleanup never follows silence: a device that does not answer is asked
     // again, without a time limit.
-    done()?;
+    let gone = || checkra1n_gone(&udid);
+    if let Asked::Restarted = done(&gone)? {
+        return Ok(Asked::Restarted);
+    }
     let mut waiting = false;
     loop {
         let left = match busy(&ssh)? {
@@ -400,8 +448,11 @@ pub fn run(executor: &Executor, app: &Older, say: &dyn Fn(&str), done: &mut dyn 
             Some(false) => finish(&ssh)?,
         };
         match left {
-            Left::Removed => return Ok(()),
+            Left::Removed => return Ok(Asked::Done),
             Left::Unanswered => {
+                if gone() {
+                    return Ok(Asked::Restarted);
+                }
                 if !waiting {
                     say("Waiting for the device to answer. Unlock it if it is locked.");
                     waiting = true;
@@ -411,7 +462,9 @@ pub fn run(executor: &Executor, app: &Older, say: &dyn Fn(&str), done: &mut dyn 
             Left::Busy => {
                 waiting = false;
                 say("A resize is still running. Wait until the app shows it has finished.");
-                done()?;
+                if let Asked::Restarted = done(&gone)? {
+                    return Ok(Asked::Restarted);
+                }
             }
         }
     }
@@ -428,6 +481,14 @@ mod tests {
         assert!(is_macho(&[0xca, 0xfe, 0xba, 0xbe]));
         assert!(!is_macho(b"<?xml"));
         assert!(!is_macho(&[0xcf]));
+    }
+
+    #[test]
+    fn only_a_refused_port_means_the_device_restarted_without_checkra1n() {
+        assert!(refused::<()>(&Err(Error::new(Code::NotFound, "nothing listens on port 44 on the device"))));
+        // Locked or asleep: no answer is not a restart.
+        assert!(!refused::<()>(&Err(Error::new(Code::Timeout, "the device does not answer over the cable"))));
+        assert!(!refused(&Ok(())));
     }
 
     #[test]
