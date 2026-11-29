@@ -106,12 +106,12 @@ def stamp_linux(generic, out, stamp, name, slug, arch):
     print(f"stamped {dest.name}")
 
 
-def install_sh(out, name, slug, release, cli_script):
+def install_sh(out, name, slug, release, cli_script, launcher_version):
     """install.sh downloads from the release it is published in (also a
     pre-release); --cli hands over to the distribution's own CLI installer."""
     text = (HERE / "install.sh").read_text()
     text = text.replace("@NAME@", name).replace("@SLUG@", slug).replace("@SLUG_LOWER@", slug.lower()).replace("@BASE@", release)
-    text = text.replace("@CLI@", cli_script)
+    text = text.replace("@CLI@", cli_script).replace("@LAUNCHER_VERSION@", launcher_version)
     (out / "install.sh").write_text(text)
     (out / "install.sh").chmod(0o755)
 
@@ -150,7 +150,7 @@ def main():
     for arch in ARCHES:
         stamp_linux(a.generic, a.out, stamp, a.name, slug, arch)
     cli_script = a.cli_script or f"{latest}/install-cli.sh"
-    install_sh(a.out, a.name, slug, release, cli_script)
+    install_sh(a.out, a.name, slug, release, cli_script, version)
     files = sorted(f for f in a.out.iterdir() if f.is_file() and f.name != "SHA256SUMS")
     (a.out / "SHA256SUMS").write_text("".join(f"{sha256(f)}  {f.name}\n" for f in files))
     print(f"\n{a.out}:")
