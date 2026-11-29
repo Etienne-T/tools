@@ -146,6 +146,7 @@ impl Executor {
                     None => self.release()?,
                 };
                 self.download(&rel.root_map)?;
+                *ROOT_IMAGE.lock().expect("root image lock") = Some((rel.root.sha256.clone(), 0, rel.root.bytes));
                 self.download(&rel.root).map(drop)
             }
             Asset::PlatformLayer => {
@@ -564,6 +565,11 @@ impl Executor {
             hash.update(&chunk);
             file.write_all(&chunk)?;
             offset += chunk.len() as u64;
+            if let Some((sha, done, _)) = ROOT_IMAGE.lock().expect("root image lock").as_mut() {
+                if *sha == receipt.sha256 {
+                    *done = offset;
+                }
+            }
         }
         file.sync_all()?;
         let actual = hex(&hash.finalize());
@@ -575,6 +581,17 @@ impl Executor {
         std::fs::rename(&partial, &path)?;
         Ok(path)
     }
+}
+
+/// The system image being downloaded: its SHA-256, the bytes that are in,
+/// and its size.
+static ROOT_IMAGE: std::sync::Mutex<Option<(String, u64, u64)>> = std::sync::Mutex::new(None);
+
+/// How much of the system image is downloaded, in percent, while its
+/// download runs.
+pub fn root_image_percent() -> Option<u8> {
+    let (_, done, total) = ROOT_IMAGE.lock().expect("root image lock").clone()?;
+    (total > 0 && done < total).then(|| (done * 100 / total) as u8)
 }
 
 /// The parts of a board data archive that are board data.

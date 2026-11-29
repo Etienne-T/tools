@@ -819,7 +819,11 @@ fn create_account(installer: &Installer, account: &Account, ready: bool, cx: &mu
     } else if valid && !ready {
         Some(orchard_flow::for_device("Your iPad is still getting ready."))
     } else if valid && downloading {
-        Some(orchard_flow::for_device(&format!("Still downloading {}.", sys())))
+        // With how far it is, while the download says.
+        Some(orchard_flow::for_device(&match orchard_runtime::exec::root_image_percent() {
+            Some(percent) => format!("Still downloading {}: {percent}%", sys()),
+            None => format!("Still downloading {}.", sys()),
+        }))
     } else {
         None
     });

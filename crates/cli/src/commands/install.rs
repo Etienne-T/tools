@@ -1476,6 +1476,10 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
             if let Some(code) = idle(&mut out, &shared.last, &mut shared.waiting, args.wait) {
                 return code;
             }
+            // The download the install waits for, as it goes on.
+            if let (Some(said), Some(percent)) = (&download_shown, orchard_runtime::exec::root_image_percent().filter(|_| out.term.tty)) {
+                out.term.live(Some(vec![s(said.clone(), SUB), s(format!("  {percent}%"), MUTED)]));
+            }
             continue;
         };
         let first = match shared.see(&mut out, &flow) {
@@ -1825,7 +1829,10 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
                                 out.sub(said.clone());
                             }
                             out.term.live_restart(vec![s(said.clone(), SUB)]);
-                            download_shown = Some(said);
+                            download_shown = Some(said.clone());
+                        }
+                        if let Some(percent) = orchard_runtime::exec::root_image_percent().filter(|_| out.term.tty) {
+                            out.term.live(Some(vec![s(said, SUB), s(format!("  {percent}%"), MUTED)]));
                         }
                     }
                     None if env.is_some() && account.valid() && !account_continued => {
@@ -1871,7 +1878,10 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
                             out.sub(said.clone());
                         }
                         out.term.live_restart(vec![s(said.clone(), SUB)]);
-                        download_shown = Some(said);
+                        download_shown = Some(said.clone());
+                    }
+                    if let Some(percent) = orchard_runtime::exec::root_image_percent().filter(|_| out.term.tty) {
+                        out.term.live(Some(vec![s(said, SUB), s(format!("  {percent}%"), MUTED)]));
                     }
                 } else if !*streamed {
                     download_shown = None;
