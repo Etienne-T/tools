@@ -2349,6 +2349,8 @@ mod tests {
 
     #[test]
     fn the_guided_run_says_what_went_wrong() {
+        // The words are an iPad's once the device is known to be one.
+        orchard_flow::set_device_model(orchard_flow::Model::IpadHome);
         let first = |phase: Phase| {
             let block = recovery_block(&run(Sequence::HomePower, phase), 0.);
             (plain(&block[0]), block[0][1].1)
