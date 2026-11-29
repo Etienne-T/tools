@@ -15,6 +15,11 @@ and fails if it is missing or empty.
   snapshot and restarts the device, the command asks for DFU mode, starts it with
   checkra1n again and puts the app back, instead of waiting for an answer that
   cannot come.
+- The ibss route gets into the boot ROM on Linux computers where gaster lost
+  the device within seconds: gaster aborts each setup transfer at once there
+  (`ORCHARD_GASTER_ABORT_MAX` still sets it), and after gaster the route waits
+  for the device to connect again instead of failing with "DFU clear status:
+  the device disconnected".
 
 ## [0.2.0] - 2026-11-29
 
