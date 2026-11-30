@@ -451,7 +451,7 @@ fn steps(sequence: Sequence) -> Vec<(Vec<Span>, &'static str)> {
 }
 
 const TIPS: [(&str, &str); 4] = [
-    ("Try a different cable, port or hub", "A USB-A cable through a hub can work where USB-C doesn't, or the other way round."),
+    ("Don't use Apple's USB-C to Lightning cable", "It isn't supported: starting the device fails with it. Any other USB-C to Lightning cable works, and so does a USB-A to Lightning cable."),
     ("Quit other apps that use USB", "Browsers such as Chrome, Brave and Edge, and apps such as ChatGPT, access USB devices in the background."),
     ("Try another computer", "A Mac instead of Linux, or the other way round, can behave differently over USB."),
     ("Vary the timing", "If the Apple logo appears or nothing changes, hold each step a little shorter or longer."),
