@@ -13,6 +13,9 @@ and fails if it is missing or empty.
 
 - `orchard run --pongo FILE` starts the device through that Pongo; before, it
   was used for the build only, and the start went through the released one.
+- `orchard resize --checkra1n` no longer stops with "usbmuxd is not running"
+  on Linux systems that stop usbmuxd while no device runs iOS (Fedora does):
+  the wait for iOS goes on until usbmuxd is back.
 - `orchard install --disk [FILE]` installs into a disk file on this computer
   instead of the device's storage, which stays as it is: by default
   `<distribution>-<board>.img` in Orchard's disks folder. A file of that name
