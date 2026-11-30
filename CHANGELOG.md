@@ -18,6 +18,11 @@ and fails if it is missing or empty.
   `<distribution>-<board>.img` in Orchard's disks folder. A file of that name
   already there is never overwritten without asking (another one beside it,
   or replace it); `--another` and `--replace` answer without a terminal.
+- `orchard launch --disk [FILE]` starts a system installed into a disk file,
+  with the device in DFU mode, and serves the file until the system shuts
+  down. Without `FILE` it takes the disk file made with this device. A
+  dropped or replugged cable only pauses the system, and the computer stays
+  awake while it serves. `--disk FILE --list` lists the file's systems.
 
 ## [0.3.1] - 2026-11-30
 

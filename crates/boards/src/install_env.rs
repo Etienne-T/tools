@@ -144,6 +144,28 @@ pub fn add_on(install_tools: &[u8], device: &Device) -> Result<Vec<u8>> {
     Ok(cpio::write_nodes(&nodes)?)
 }
 
+/// The add-on that starts a system from a disk file on the computer
+/// (`launch --disk`), appended to the entry's own initrd (orchard's stage
+/// 1): its hook `disk/run` (install-tools' `disk-root`), `orchard-disk-usb`
+/// and the device's ECID, by which the computer finds the device again.
+pub fn disk_add_on(install_tools: &[u8], ecid: u64) -> Result<Vec<u8>> {
+    let tar = gunzip(install_tools, "install-tools.tar.gz")?;
+    let archive = tar::read(&tar).context("install-tools.tar.gz")?;
+    let find = |name: &str| {
+        archive.files.iter().find(|f| f.path.trim_start_matches("./") == name).map(|f| f.data).ok_or_else(|| {
+            Error::new(Code::NotFound, format!("orchard's install-tools.tar.gz lacks {name}: starting from a disk file needs a newer orchard release"))
+        })
+    };
+    let (hook, program) = (find("disk-root")?, find("orchard-disk-usb")?);
+    let ecid = format!("{ecid:x}\n");
+    Ok(cpio::write_nodes(&[
+        Node::Directory { path: "disk", mode: 0o755 },
+        Node::File { path: "disk/run", mode: 0o644, data: hook },
+        Node::File { path: "disk/orchard-disk-usb", mode: 0o755, data: program },
+        Node::File { path: "disk/ecid", mode: 0o644, data: ecid.as_bytes() },
+    ])?)
+}
+
 /// The device's peripheral firmware as the install takes it (orchard's
 /// "private mixin", `firmware.pack_mixin`): a gzipped tar of
 /// `lib/firmware/…` files, mode 0600, and `mixin.json` naming each with its
@@ -284,6 +306,17 @@ mod tests {
         let files: Vec<(&str, &[u8])> = names.iter().map(|n| (*n, &b"X"[..])).collect();
         let text = String::from_utf8_lossy(&add_on(&targz(&files), &disk).unwrap()).into_owned();
         assert!(text.contains("install/orchard-disk-usb") && text.contains("install/disk"), "{text}");
+    }
+
+    #[test]
+    fn the_disk_add_on_carries_the_hook_the_program_and_the_ecid() {
+        let files: Vec<(&str, &[u8])> = vec![("disk-root", b"# hook\n"), ("orchard-disk-usb", b"P")];
+        let text = String::from_utf8_lossy(&disk_add_on(&targz(&files), 0x0011_2233_4455_6677).unwrap()).into_owned();
+        for name in ["disk/run", "disk/orchard-disk-usb", "disk/ecid", "11223344556677\n"] {
+            assert!(text.contains(name), "{name}");
+        }
+        let err = disk_add_on(&tools(true), 1).unwrap_err().to_string();
+        assert!(err.contains("disk-root") && err.contains("newer orchard"), "{err}");
     }
 
     #[test]

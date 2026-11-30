@@ -283,7 +283,7 @@ impl BootOnlyFlags {
 
 #[derive(clap::Args)]
 pub struct LaunchArgs {
-    /// Only list the installed systems
+    /// Only list the installed systems (with --disk FILE: that file's)
     #[arg(long, conflicts_with = "entry")]
     pub list: bool,
     /// Start exactly this boot entry
@@ -315,6 +315,12 @@ pub struct LaunchArgs {
     /// palera1n and checkra1n, the Mach-O build for ibss
     #[arg(long, value_name = "FILE")]
     pub m1n1: Option<PathBuf>,
+    /// Start the system installed into a disk file on this computer
+    /// (install --disk), and serve the file until it shuts down: FILE, else
+    /// the disks folder's one made with this device. The device must be in
+    /// DFU mode
+    #[arg(long, num_args = 0..=1, value_name = "FILE", conflicts_with = "demo")]
+    pub disk: Option<Option<PathBuf>>,
 }
 
 /// The distribution's release index for SOURCE: a URL or file as it is, else
@@ -2092,6 +2098,9 @@ fn secret_pair(out: &mut Out, label: &str, again: &str, flag: &str, given: Optio
 }
 
 pub fn launch(global: &Global, args: &LaunchArgs) -> ExitCode {
+    if let Some(file) = &args.disk {
+        return super::disk_launch::launch(global, args, file.as_deref());
+    }
     let mut out = Out { term: Term::new(args.log.as_deref()), json: global.json };
     catch_interrupts();
     let (handle, rx) = match start(App::Launcher, global, None, args.boot.as_deref().or(args.short.route()), args.busy_cpu, args.m1n1.as_deref(), None, None, args.demo) {
