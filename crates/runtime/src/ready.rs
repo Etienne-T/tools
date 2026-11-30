@@ -11,8 +11,12 @@ use std::time::{Duration, Instant};
 /// What the system writes once it is ready.
 pub const LINE: &[u8] = b"ORCHARD READY";
 
-/// How long the installer listens: as long as the installer before it waited.
-pub const LISTEN: Duration = Duration::from_secs(180);
+/// How long the installer listens after the install: ORCHARD_READY_SECONDS,
+/// else 180 (as long as the installer before it waited); 0: not at all.
+pub fn listen() -> Duration {
+    let seconds = std::env::var("ORCHARD_READY_SECONDS").ok().and_then(|s| s.trim().parse::<u64>().ok());
+    Duration::from_secs(seconds.unwrap_or(180).min(3600))
+}
 
 /// Whether `bytes` from the console hold the ready line.
 pub fn said(bytes: &[u8]) -> bool {
@@ -32,10 +36,14 @@ fn system(board: &str, unit: Option<&str>) -> Option<orchard_usb::Device> {
 
 /// Listens on the started system's serial console, in the background, and
 /// sends `SystemReady` once it says it is ready. Gives up quietly after
-/// `LISTEN`: then the end screen just stays as it is.
+/// [`listen`]: then the end screen just stays as it is.
 pub fn watch(board: String, unit: Option<String>, events: Sender<Event>) {
+    let listen = listen();
+    if listen.is_zero() {
+        return;
+    }
     std::thread::spawn(move || {
-        let until = Instant::now() + LISTEN;
+        let until = Instant::now() + listen;
         while Instant::now() < until {
             let Some(device) = system(&board, unit.as_deref()) else {
                 std::thread::sleep(Duration::from_millis(500));
@@ -74,7 +82,7 @@ pub fn watch(board: String, unit: Option<String>, events: Sender<Event>) {
                 }
             }
         }
-        eprintln!("ready: the system didn't say it is ready within {} s", LISTEN.as_secs());
+        eprintln!("ready: the system didn't say it is ready within {} s", listen.as_secs());
     });
 }
 

@@ -1524,7 +1524,7 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
                 return finish(&mut out, Exit::Done, "done", "");
             }
             // It didn't say so in time: the end stays as it is.
-            if since.elapsed() >= orchard_runtime::ready::LISTEN {
+            if since.elapsed() >= orchard_runtime::ready::listen() {
                 out.term.live(None);
                 return finish(&mut out, Exit::Done, "done", "");
             }
@@ -2055,7 +2055,7 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
                     out.term.line(vec![s(format!("  ssh {user}@172.16.42.1"), BLUE)]);
                 }
                 // A release that names a ready file: the system says when it is ready.
-                if release.ready.is_some() && !flow.system_ready {
+                if release.ready.is_some() && !flow.system_ready && !orchard_runtime::ready::listen().is_zero() {
                     out.term.blank();
                     out.term.live_restart(vec![s(format!("Waiting until {name} is ready"), SUB)]);
                     ready_wait = Some(Instant::now());
