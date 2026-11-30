@@ -135,7 +135,7 @@ fn routes_of(catalog: &Catalog, board: &Board) -> Routes {
 }
 
 /// The drawing and DFU sequence for an Apple product type, by its family and
-/// generation. iPads that palera1n reaches all have a Home button; iPhone 7
+/// generation. iPads have a Home button up to iPad12,x except the iPad8,x Pros; iPhone 7
 /// (iPhone9,x) uses Volume Down + Side; iPhone 8 and X (iPhone10,x) the
 /// volume sequence, and the X has no Home button.
 pub fn layout(product: &str) -> (Model, Sequence) {
@@ -152,7 +152,12 @@ pub fn layout(product: &str) -> (Model, Sequence) {
             _ => (Model::IphoneHome, Sequence::HomePower),
         };
     }
-    (Model::IpadHome, Sequence::HomePower)
+    // iPads without a Home button: the 2018 and 2020 iPad Pros (iPad8,x) and every iPad from iPad13,x on
+    // (iPad Air 4 and later, iPad mini 6, iPad 10). They enter DFU with the volume sequence and Top.
+    match generation("iPad") {
+        Some(8 | 13..) => (Model::IpadNoHome, Sequence::VolumeSequence),
+        _ => (Model::IpadHome, Sequence::HomePower),
+    }
 }
 
 /// The one device a run is for, named by the person: its ECID, the USB port
@@ -564,6 +569,11 @@ mod tests {
     #[test]
     fn layouts_by_product() {
         assert_eq!(layout("iPad7,5"), (Model::IpadHome, Sequence::HomePower));
+        assert_eq!(layout("iPad11,6"), (Model::IpadHome, Sequence::HomePower)); // iPad 8
+        assert_eq!(layout("iPad12,1"), (Model::IpadHome, Sequence::HomePower)); // iPad 9
+        assert_eq!(layout("iPad8,1"), (Model::IpadNoHome, Sequence::VolumeSequence)); // iPad Pro 11-inch (2018)
+        assert_eq!(layout("iPad8,12"), (Model::IpadNoHome, Sequence::VolumeSequence)); // iPad Pro 12.9-inch (2020)
+        assert_eq!(layout("iPad13,1"), (Model::IpadNoHome, Sequence::VolumeSequence)); // iPad Air 4
         assert_eq!(layout("iPhone8,1"), (Model::IphoneHome, Sequence::HomePower));
         assert_eq!(layout("iPhone9,3"), (Model::IphoneHome, Sequence::VolumeDownSide));
         assert_eq!(layout("iPhone10,4"), (Model::IphoneHome, Sequence::VolumeSequence));
