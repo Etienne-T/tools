@@ -47,6 +47,7 @@ on stderr, or with `--json` on stdout:
 | `device-changed` | 13 | the device is not the one, or not in the state, it was |
 | `refused` | 14 | the device or a check refused |
 | `build` | 15 | a build's recipe failed |
+| `needs-input` | 5 | the person has to do something first: `run` with the device not in pwned DFU mode in time, or at once with `--no-wait` |
 
 A `build` or `inputs` that Ctrl-C ended exits with 130. `session` exits
 with its command's status.
@@ -61,7 +62,7 @@ They have their own statuses:
 | 2 | wrong use |
 | 3 | no device, or none in DFU mode, within `--wait` |
 | 4 | the device is not supported |
-| 5 | an answer is needed and there is no terminal |
+| 5 | an answer is needed and there is no terminal, or the device did not come in pwned DFU mode in time (launch; at once with `--no-wait`) |
 | 6 | it failed, or files it got for the device can't be used |
 | 7 | a download failed: the network, or the release's own files |
 | 8 | interrupted |
@@ -135,6 +136,7 @@ to the run's log.
 | `ORCHARD_PORT_RESET_SECONDS=N` | seconds after the exploit before the USB port is reset (Linux, 10 by default); 0: no reset |
 | `ORCHARD_BUSY_CPU=1` | as `--busy-cpu` ([install.md](install.md#when-the-exploit-never-gets-in)) |
 | `ORCHARD_KEEP_AWAKE=1` | keeps the CPU out of deep sleep while the exploit runs (Linux) |
+| `ORCHARD_PWNED_DFU_SECONDS=N` | how long `launch` and `run` wait for a device whose boot ROM a board enters (`usbliter8`) to show up in pwned DFU mode before they end with status 5 (600); `--no-wait` does not wait. With `--json` the wait is announced as `{"event": "needs", "action": "pwned-dfu"}` |
 | `ORCHARD_GASTER_RECONNECT_SECONDS=N` | how long the ibss route waits for the device to connect again after gaster, and again for its new DFU session (30) |
 | `ORCHARD_GASTER_USB_TIMEOUT=MS`, `ORCHARD_GASTER_ABORT_MIN=MS`, `ORCHARD_GASTER_ABORT_MAX=MS` | gaster's timing on the ibss route, for a computer where it does not get in: a request's timeout (5), and the least and the most an attempt waits before its abort (0, and the request's timeout; on Linux the most is 0 unless set). The run log's `SETUP` lines show how the attempts went |
 

@@ -16,6 +16,9 @@
 //! - `ORCHARD_GASTER_RECONNECT_SECONDS`: how long the ibss route waits for
 //!   the device to connect again after gaster and its USB reset (30 when
 //!   unset).
+//! - `ORCHARD_PWNED_DFU_SECONDS`: how long `launch` and `run` wait for a
+//!   device whose boot ROM a board enters to show up in pwned DFU mode (600
+//!   when unset).
 use std::time::Duration;
 
 fn var(name: &str) -> Option<String> {
@@ -69,6 +72,18 @@ pub fn gaster_reconnect() -> Duration {
         .and_then(|v| v.parse::<f64>().ok())
         .filter(|s| s.is_finite() && *s >= 0.0)
         .map_or(Duration::from_secs(30), Duration::from_secs_f64)
+}
+
+/// How long `launch` and `run` wait for a device in pwned DFU mode.
+pub fn pwned_dfu_wait() -> Duration {
+    pwned_dfu_seconds(var("ORCHARD_PWNED_DFU_SECONDS").as_deref())
+}
+
+fn pwned_dfu_seconds(value: Option<&str>) -> Duration {
+    value
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|s| s.is_finite() && *s >= 0.0)
+        .map_or(Duration::from_secs(600), Duration::from_secs_f64)
 }
 
 /// The palera1n to run on this computer: the 3.0 beta, or v2.4 with
@@ -139,7 +154,7 @@ pub fn stay_awake() -> Option<Awake> {
 
 /// One line per switch that is set (and understood), for the log.
 pub fn log_active() {
-    for name in ["ORCHARD_PORT_RESET_SECONDS", "ORCHARD_PALERA1N_BETA", "ORCHARD_BOOT", "ORCHARD_KEEP_AWAKE", "ORCHARD_BUSY_CPU", "ORCHARD_GASTER_RECONNECT_SECONDS"] {
+    for name in ["ORCHARD_PORT_RESET_SECONDS", "ORCHARD_PALERA1N_BETA", "ORCHARD_BOOT", "ORCHARD_KEEP_AWAKE", "ORCHARD_BUSY_CPU", "ORCHARD_GASTER_RECONNECT_SECONDS", "ORCHARD_PWNED_DFU_SECONDS"] {
         if let Some(value) = var(name) {
             let understood = match name {
                 "ORCHARD_PORT_RESET_SECONDS" => port_reset().is_some(),
@@ -147,5 +162,19 @@ pub fn log_active() {
             };
             eprintln!("flags: {name}={value}{}", if understood { "" } else { " (not understood, ignored)" });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pwned_dfu_wait_is_ten_minutes_unless_set() {
+        assert_eq!(pwned_dfu_seconds(None), Duration::from_secs(600));
+        assert_eq!(pwned_dfu_seconds(Some("30")), Duration::from_secs(30));
+        assert_eq!(pwned_dfu_seconds(Some("0")), Duration::ZERO);
+        assert_eq!(pwned_dfu_seconds(Some("soon")), Duration::from_secs(600));
+        assert_eq!(pwned_dfu_seconds(Some("-1")), Duration::from_secs(600));
     }
 }

@@ -29,6 +29,9 @@ pub enum Code {
     Refused,
     /// A producer or a project's build entry failed.
     Build,
+    /// The person has to do something first, such as put the device in
+    /// pwned DFU mode, and it was not waited for or did not happen in time.
+    NeedsInput,
 }
 
 impl Code {
@@ -48,6 +51,7 @@ impl Code {
             Code::DeviceChanged => 13,
             Code::Refused => 14,
             Code::Build => 15,
+            Code::NeedsInput => 5,
         }
     }
 }
