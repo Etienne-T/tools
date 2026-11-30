@@ -94,7 +94,7 @@ orchard session -- sh -c '
 - `--timeout` is the time all device work in the session may take together;
   without it there is none. A command's own `--timeout` counts too, and the
   shorter one ends it.
-- **The lock** is per USB location (`/tmp/orchard2-locks/`). While a device
+- **The lock** is per USB location (`/tmp/orchard-locks/`). While a device
   is locked, another `orchard` that wants it fails at once with `locked`
   (exit status 12) and says which process holds it. `install`, `launch`,
   `run` and the low-level commands take the lock for as long as they work
