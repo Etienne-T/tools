@@ -3,9 +3,9 @@
 What changed for people who use Orchard's tools: the command line (`orchard`)
 and the installer and launcher apps. Every pull request that changes what a
 user sees or can do adds a line under `[Unreleased]`, in the section of the
-program it changes. When releasing, rename `[Unreleased]` to the version and
-date; the release workflow puts that section into the GitHub release notes
-and fails if it is missing or empty.
+program it changes. To release, rename `[Unreleased]` to the version and
+date and raise the version in Cargo.toml, in the same pull request: once it
+is on main, the release is published with that section as its notes (AGENTS.md, Releasing).
 
 ## [Unreleased]
 
