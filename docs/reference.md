@@ -36,7 +36,7 @@ on stderr, or with `--json` on stdout:
 | `no-device` | 3 | no matching device is connected |
 | `ambiguous` | 3 | several things match and one was needed |
 | `usb` | 4 | talking to the device failed |
-| `format` | 5 | a file is not what it should be |
+| `needs-input` | 5 | the person has to do something first: `run` with the device not in pwned DFU mode in time, or at once with `--no-wait` |
 | `network` | 6 | a download failed |
 | `io` | 7 | reading or writing a file failed |
 | `not-found` | 8 | something named is not there |
@@ -47,9 +47,10 @@ on stderr, or with `--json` on stdout:
 | `device-changed` | 13 | the device is not the one, or not in the state, it was |
 | `refused` | 14 | the device or a check refused |
 | `build` | 15 | a build's recipe failed |
-| `needs-input` | 5 | the person has to do something first: `run` with the device not in pwned DFU mode in time, or at once with `--no-wait` |
+| `format` | 16 | a file is not what it should be |
 
-A `build` or `inputs` that Ctrl-C ended exits with 130. `session` exits
+Status 5 means the same in every command: something is needed from the
+person first. A `build` or `inputs` that Ctrl-C ended exits with 130. `session` exits
 with its command's status.
 
 ### install and launch

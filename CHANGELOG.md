@@ -26,6 +26,9 @@ and fails if it is missing or empty.
   `~/Library/Caches/orchard` (macOS) or `~/.cache/orchard` (Linux), matching
   the command's name. The first run moves an existing `orchard2` cache there,
   so nothing is downloaded or built again.
+- A file that is not what it should be (error code `format`) now ends
+  `orchard run` and the other commands with exit status 16 instead of 5.
+  Status 5 means the same everywhere: something is needed from you first.
 
 ## [0.3.1] - 2026-11-30
 
