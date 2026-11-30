@@ -37,6 +37,10 @@ pub struct Release {
     pub account_pin: bool,
     /// `[install.account]` as the release states it, for the install plan.
     pub account: Option<serde_json::Value>,
+    /// A file the started system makes once it is ready (`ready` under
+    /// `[install]`, below /run): Omarchy A's PIN screen record. The
+    /// installer shows "is ready" when the system says so.
+    pub ready: Option<String>,
     /// The boot entry's kernel command line, when the release sets one.
     pub cmdline: Option<String>,
     /// The root's package manager (`pacman` or `apk`), for its kernel package.
@@ -183,6 +187,20 @@ pub fn parse_release(text: &str, base: &str) -> Result<Release> {
         .and_then(|a| serde_json::to_value(a).ok());
     let account_pin = account.as_ref().and_then(|a| a.get("pin")).and_then(serde_json::Value::as_bool).unwrap_or(true);
     let cmdline = doc.get("cmdline").and_then(toml::Value::as_str).map(str::to_owned);
+    let ready = match doc.get("install").and_then(|i| i.get("ready")) {
+        None => None,
+        Some(value) => {
+            let path = value.as_str().unwrap_or_default();
+            let plain = path.strip_prefix("/run/").is_some_and(|rest| {
+                !rest.is_empty() && rest.len() <= 128 && rest.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
+                    && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b))
+            });
+            if !plain {
+                return Err(Error::new(Code::Format, "[install] ready must be a plain path below /run"));
+            }
+            Some(path.to_owned())
+        }
+    };
     let base = doc
         .get("install")
         .and_then(|i| i.get("base"))
@@ -193,6 +211,7 @@ pub fn parse_release(text: &str, base: &str) -> Result<Release> {
         base,
         account,
         cmdline,
+        ready,
         name: string(&doc, "name")?,
         version: string(&doc, "version")?,
         account_user,
@@ -259,6 +278,10 @@ mod tests {
         assert!(rel.account_pin);
         let no_pin = release().replace("\"user\" = \"tablet\"\n", "\"user\" = \"tablet\"\n\"pin\" = false\n");
         assert!(!parse_release(&no_pin, "https://x/").unwrap().account_pin);
+        assert_eq!(rel.ready, None);
+        let ready = release().replace("[install.account]", "[install]\n\"ready\" = \"/run/omarchy-session/ready.json\"\n[install.account]");
+        assert_eq!(parse_release(&ready, "https://x/").unwrap().ready.as_deref(), Some("/run/omarchy-session/ready.json"));
+        assert!(parse_release(&ready.replace("/run/omarchy-session", "/etc"), "https://x/").is_err());
         assert_eq!(rel.platform_for("j71b").unwrap().layer.url, "https://example/platform-apple-16k.tar.gz");
         assert!(rel.platform_for("j71").is_none());
     }

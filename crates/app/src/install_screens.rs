@@ -1034,7 +1034,8 @@ fn installing(percent: u8, shown: f32, streamed: bool, since: Instant) -> Div {
 }
 
 /// 3.5: the system is starting.
-fn starting(took: Option<std::time::Duration>, ssh_user: Option<&str>, cx: &mut Context<Installer>) -> Div {
+/// 12.3, and 12.3b once the system said it is ready: only the title changes.
+fn starting(took: Option<std::time::Duration>, ready: bool, ssh_user: Option<&str>, cx: &mut Context<Installer>) -> Div {
     // Tighter than column(): the title with its time, then two short sections.
     let section = || div().w(px(342.)).flex().flex_col().gap(px(10.));
     div()
@@ -1047,7 +1048,7 @@ fn starting(took: Option<std::time::Duration>, ssh_user: Option<&str>, cx: &mut 
                 .flex()
                 .flex_col()
                 .gap(px(12.))
-                .child(title(format!("{} is starting", sys())))
+                .child(title(format!("{} is {}", sys(), if ready { "ready" } else { "starting" })))
                 // The install time (Omarchy's own installer shows it too), in the
                 // progress bar's gradient, one shade per character.
                 .children(took.map(|t| div().font_family(MONO).text_size(px(13.)).child(gradient_text(&format!("Installed {} in {:.1}s", sys(), t.as_secs_f64()))))),
@@ -1300,7 +1301,7 @@ pub fn text_column(installer: &mut Installer, cx: &mut Context<Installer>) -> Op
         State::Starting { .. } => {
             let took = crate::install_took();
             let user = installer.username.clone();
-            starting(took, installer.ssh_chosen.then_some(user.as_ref()), cx).into_any_element()
+            starting(took, installer.flow.system_ready, installer.ssh_chosen.then_some(user.as_ref()), cx).into_any_element()
         }
         _ => return None,
     })

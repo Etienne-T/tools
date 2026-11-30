@@ -263,6 +263,12 @@ impl Worker {
         let mut session = Session::open(usb)?;
         let events = self.events.clone();
         let disk_stop = self.disk.as_ref().map(|(_, stop)| stop.clone());
+        // A release that names a ready file: once installed and started, the
+        // system says when it is ready (not a disk file: that system doesn't start).
+        let ready_from = match (self.disk.is_none(), self.executor.release_for(&device.board).ok().and_then(|r| r.ready)) {
+            (true, Some(_)) => Some((device.board.clone(), usb.identity.unit.clone(), self.events.clone())),
+            _ => None,
+        };
         session.on_event(move |e| {
             let event = match e {
                 proto::Event::Stream { written, bytes } if *bytes > 0 => {
@@ -277,6 +283,9 @@ impl Worker {
                     // The install system unmounted the disk before it said so: all of it is in the file.
                     if let Some(stop) = &disk_stop {
                         stop.store(true, Ordering::SeqCst);
+                    }
+                    if let Some((board, unit, events)) = &ready_from {
+                        crate::ready::watch(board.clone(), unit.clone(), events.clone());
                     }
                     Event::InstallFinished { ok: true }
                 }
@@ -421,6 +430,10 @@ impl Worker {
                     crate::ssh_keys::installed(self.executor.cache(), user, unit.as_deref())?;
                 }
             }
+        }
+        // The started system says when it is ready (orchard's install step adds that to it).
+        if let Some(ready) = release.ready.as_ref().filter(|_| self.disk.is_none()) {
+            plan["ready"] = json!(ready);
         }
         // A disk file says which device and system it was made for (its boot partition, orchard/disk.json).
         if self.disk.is_some() {

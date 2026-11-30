@@ -397,6 +397,9 @@ pub enum Event {
     DiskExists(String),
     /// An install into a disk file goes into this file.
     DiskFile(String),
+    /// The system just installed and started says it is ready (its
+    /// release's ready file is there): the end screen says "is ready".
+    SystemReady,
     /// palera1n sits after checkm8: the device needs its cable plugged in
     /// again at the device (palera1n's "Checkmate?" without the device back).
     BootStalled,
@@ -543,6 +546,8 @@ pub struct Flow {
     pub disk_exists: Option<String>,
     /// An install into a disk file: the file it goes into.
     pub disk_file: Option<String>,
+    /// The installed system said it is ready (the end screen's title).
+    pub system_ready: bool,
     /// The split erases partitions: its confirmation dialog is open.
     pub confirming_split: bool,
     /// The launcher's chosen entry was handed to m1n1 and is starting.
@@ -683,7 +688,7 @@ impl Flow {
     }
 
     pub fn new() -> Flow {
-        Flow { ask_entry: false, state: State::start(), assets: Assets::default(), write_waiting: false, start_waiting: None, boot_waiting: None, companion: false, split_problem: None, install_problem: None, resuming: false, boot_stalled: false, booting: false, unresponsive: false, disk_exists: None, disk_file: None, confirming_split: false, entry_started: false, start_attempt: 0, start_problem: None, start_log: Vec::new(), others: Vec::new(), held: Vec::new(), options: Options::default(), at: None, welcome: false, enter_problem: None }
+        Flow { ask_entry: false, state: State::start(), assets: Assets::default(), write_waiting: false, start_waiting: None, boot_waiting: None, companion: false, split_problem: None, install_problem: None, resuming: false, boot_stalled: false, booting: false, unresponsive: false, disk_exists: None, disk_file: None, system_ready: false, confirming_split: false, entry_started: false, start_attempt: 0, start_problem: None, start_log: Vec::new(), others: Vec::new(), held: Vec::new(), options: Options::default(), at: None, welcome: false, enter_problem: None }
     }
 
     /// The asset the current step waits for, for "Getting your iPad ready…".
@@ -974,6 +979,10 @@ fn step_inner(app: App, mut flow: Flow, event: Event) -> (Flow, Vec<Effect>) {
         }
         Event::DiskExists(path) => {
             flow.disk_exists = Some(path);
+            return (flow, out);
+        }
+        Event::SystemReady => {
+            flow.system_ready = matches!(flow.state, State::Starting { .. });
             return (flow, out);
         }
         Event::DiskFile(path) => {

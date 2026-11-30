@@ -1488,6 +1488,8 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
     let mut ctrl_c_said = false;
     let mut disk_asked = false;
     let mut disk_said = false;
+    // After the end block, while the started system may still say it is ready.
+    let mut ready_wait: Option<Instant> = None;
     loop {
         out.term.tick();
         shared.tick(&mut out);
@@ -1513,6 +1515,20 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
                 std::thread::sleep(Duration::from_secs(2));
                 return finish(&mut out, Exit::Interrupted, "interrupted", "Ctrl-C");
             }
+        }
+        if let Some(since) = ready_wait {
+            if flow.as_ref().is_some_and(|f| f.system_ready) {
+                out.term.live(None);
+                out.event(json!({"event": "ready"}));
+                out.term.line(vec![s("✓ ", GREEN), s(format!("{name} is ready"), TITLE)]);
+                return finish(&mut out, Exit::Done, "done", "");
+            }
+            // It didn't say so in time: the end stays as it is.
+            if since.elapsed() >= orchard_runtime::ready::LISTEN {
+                out.term.live(None);
+                return finish(&mut out, Exit::Done, "done", "");
+            }
+            continue;
         }
         let Some(flow) = flow else {
             if let Some(code) = idle(&mut out, &shared.last, &mut shared.waiting, args.wait) {
@@ -2037,6 +2053,13 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
                     out.term.blank();
                     out.heading("Signing in from this computer", None);
                     out.term.line(vec![s(format!("  ssh {user}@172.16.42.1"), BLUE)]);
+                }
+                // A release that names a ready file: the system says when it is ready.
+                if release.ready.is_some() && !flow.system_ready {
+                    out.term.blank();
+                    out.term.live_restart(vec![s(format!("Waiting until {name} is ready"), SUB)]);
+                    ready_wait = Some(Instant::now());
+                    continue;
                 }
                 return finish(&mut out, Exit::Done, "done", "");
             }
