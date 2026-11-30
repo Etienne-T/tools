@@ -9,6 +9,8 @@ and fails if it is missing or empty.
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-11-30
+
 ### Installer and launcher
 
 - On Linux, the automatic USB port reset after checkm8 runs again. It never
