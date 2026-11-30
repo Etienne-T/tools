@@ -9,6 +9,8 @@ and fails if it is missing or empty.
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-11-30
+
 ### Command line
 
 - The ibss route builds its patched iBSS for the A12 iPads (iPad 8, iPad
