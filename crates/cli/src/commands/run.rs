@@ -222,6 +222,7 @@ pub fn run(global: &Global, args: &Args) -> Result<Output> {
         }
     };
     let local_m1n1 = args.m1n1.as_deref().map(read).transpose()?;
+    let local_pongo = local_pongo(args)?;
 
     let store = Store::open(global.cache.as_deref())?;
     let data = global.data_dir()?;
@@ -252,9 +253,13 @@ pub fn run(global: &Global, args: &Args) -> Result<Output> {
         orchard_runtime::flags::set_busy_cpu();
     }
     options.index = release.as_ref().map(|index| format!("file://{}", index.display()));
+    options.pongo = local_pongo.clone();
     let executor = options.executor(events)?;
     executor.check_boot()?;
     let route = executor.boot_route(&device.board)?;
+    if explicit && local_pongo.is_some() && !through_pongo(&route.name) {
+        return Err(invalid(&format!("the {} route does not go through Pongo: --pongo is for the palera1n and checkra1n routes", route.name)));
+    }
     if release.is_some() {
         let name = executor.release()?.name;
         say(&format!("Starting {name}'s installer system by the {} route; nothing is installed", route.name));
@@ -691,6 +696,16 @@ pub(crate) fn find(global: &Global, wait: Duration) -> Result<Device> {
 fn hex(text: Option<&str>) -> Option<u64> {
     let text = text?;
     u64::from_str_radix(text.trim_start_matches("0x"), 16).ok()
+}
+
+/// `--pongo`, read once so that a wrong path ends the run before the device
+/// is waited for.
+fn local_pongo(args: &Args) -> Result<Option<PathBuf>> {
+    args.build.pongo().map(|path| read(path).map(|_| path.to_owned())).transpose()
+}
+
+fn through_pongo(route: &str) -> bool {
+    matches!(route, "palera1n" | "checkra1n")
 }
 
 fn read(path: &Path) -> Result<Vec<u8>> {

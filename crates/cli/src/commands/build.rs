@@ -160,6 +160,11 @@ impl BuildArgs {
         self.loader.as_deref()
     }
 
+    /// The Pongo given to use as it is.
+    pub fn pongo(&self) -> Option<&Path> {
+        self.pongo.as_deref()
+    }
+
     pub fn directory(&self) -> &Path {
         &self.directory
     }
