@@ -50,7 +50,8 @@ and fails if it is missing or empty.
 - The installer's last screen says "Omarchy A is ready" once the started
   system says so (its PIN screen is on), instead of only "is starting";
   `orchard install` ends with the same line. Releases that name a ready file
-  get it; it needs orchard's install step from the same release.
+  get it; it needs orchard's install step from the same release. It listens
+  for 3 minutes (`ORCHARD_READY_SECONDS`; 0 doesn't wait).
 - The run log's first line names the commit the app was built from and the
   computer (for example `orchard 0.3.2 (4f9a35f2c838), linux x86_64`), as
   the command line's does, and the log says which palera1n release each
