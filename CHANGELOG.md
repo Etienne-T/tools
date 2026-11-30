@@ -9,6 +9,12 @@ and fails if it is missing or empty.
 
 ## [Unreleased]
 
+### Installer and launcher
+
+- When a storage split ends without the iPad being sure of the result, the
+  installer keeps showing why it stopped and says to restart the iPad before
+  trying again, instead of a generic refusal on every retry.
+
 ## [0.3.3] - 2026-11-30
 
 ### Installer and launcher
