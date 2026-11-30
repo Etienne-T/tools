@@ -1,5 +1,9 @@
 # Orchard tools
 
+<!-- platform:start -->
+For the whole Apple A-series platform: iPads and iPhones from A5 to A13.
+<!-- platform:end -->
+
 ## Install
 
 ```sh

@@ -258,7 +258,7 @@ pub(crate) mod tests {
                 &format!("devices/{board}/device.toml"),
                 &format!(
                     "[device]\nname = \"{board}\"\napple_products = [\"X{chip},1\"]\ndt_compatible = [\"apple,{board}\"]\n\
-                     [match.dfu]\nchip = {chip}\nboard = 1\n[support]\nstatus = \"experimental\"\n\
+                     [match.dfu]\nchip = {chip}\nboard = 1\n[support]\nstatus = \"supported\"\n\
                      [kernel]\nplatform = \"{platform}\"\ndtb = \"t{chip}-{board}\"\n"
                 ),
             );

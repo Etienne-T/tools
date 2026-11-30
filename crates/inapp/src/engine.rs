@@ -396,6 +396,7 @@ impl Engine {
             self.say(&format!("{} is not in the board data", self.config.machine));
             return Ok(Prepared { release, platform: None, board: None, devicetree: None, data, has_firmware: false });
         };
+        // Older board data still says "experimental" for a supported board.
         let listed = ["supported", "experimental"].contains(&board.status.as_str());
         let mut platform = release.platform_for(&board.name).filter(|_| listed).cloned();
         let mut devicetree = board.dtb.clone().filter(|_| platform.is_some());

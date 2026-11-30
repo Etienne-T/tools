@@ -9,6 +9,11 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 ## [Unreleased]
 
+### Installer and launcher
+
+- Every device Orchard builds for shows as supported; the amber
+  "experimental" badge is gone.
+
 ## [0.3.5] - 2026-12-01
 
 ### Installer and launcher

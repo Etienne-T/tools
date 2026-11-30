@@ -540,7 +540,7 @@ fn found(app: orchard_flow::App, device: &Device, mode: UsbMode, view: FoundView
     if view.next == Next::VersionUnsupported {
         return version_unsupported(device, cx);
     }
-    let support = if view.experimental { badge("experimental", AMBER) } else { badge("supported", BLUE) };
+    let support = badge("supported", BLUE);
     let mut line = div().flex().flex_row().items_center().gap(px(10.)).child(div().text_size(px(15.)).text_color(c(SUBTITLE)).child(model_text(device))).child(support);
     if let Some(word) = mode_word(mode) {
         line = line.child(badge(word, AMBER));
