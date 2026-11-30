@@ -68,6 +68,16 @@ pub struct Lock {
     _file: File,
 }
 
+impl Drop for Lock {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        // Released now, not when the file closes: a program this process is
+        // starting at this moment holds a copy of the file until it runs.
+        // SAFETY: flock on the descriptor this lock owns.
+        unsafe { libc::flock(self._file.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
 impl Components {
     /// The build cache inside the cache directory `root`.
     pub fn open(root: &Path) -> Result<Components> {

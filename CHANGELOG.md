@@ -3,9 +3,9 @@
 What changed for people who use Orchard's tools: the command line (`orchard`)
 and the installer and launcher apps. Every pull request that changes what a
 user sees or can do adds a line under `[Unreleased]`, in the section of the
-program it changes. When releasing, rename `[Unreleased]` to the version and
-date; the release workflow puts that section into the GitHub release notes
-and fails if it is missing or empty.
+program it changes. To release, rename `[Unreleased]` to the version and
+date and raise the version in Cargo.toml, in the same pull request: once it
+is on main, the release is published with that section as its notes (AGENTS.md, Releasing).
 
 ## [Unreleased]
 
@@ -14,10 +14,40 @@ and fails if it is missing or empty.
 - Every device Orchard builds for shows as supported; the amber
   "experimental" badge is gone.
 
+## [0.3.5] - 2026-12-01
+
+### Installer and launcher
+
+- A restart now clears a storage split whose outcome stayed unknown, so a
+  new split can start; before, the iPad refused every split, restarts
+  included (Resize APFS 0.4.8 in the installer's iPad helper).
+
+## [0.3.4] - 2026-12-01
+
+### Command line
+
+- Several devices can run Linux on the same computer at once, each worked
+  on by its own agent or script. `shell`, `exec`, `push`, `pull`,
+  `ssh-access` and `capture-adt` take `--location` and `--ecid`, and inside
+  `orchard session` they work on the session's device. SSH reaches each
+  device through its own USB network interface, although every device has
+  the same address. With two running systems and no device named, they
+  ask which one, instead of picking the RAM payload.
+
+### Installer and launcher
+
+- A split that shrank iPadOS but stopped before its partition was shrunk
+  is finished when the same size is chosen again. The installer took it as
+  done and started the install, which then found no room.
+
 ## [0.3.3] - 2026-11-30
 
 ### Installer and launcher
 
+- When a storage split ends without the iPad being sure of the result, the
+  installer (on the Mac and in the app on the device) keeps showing why it
+  stopped and says to restart the device before trying again, instead of a
+  generic refusal on every retry.
 - On Linux, the automatic USB port reset after checkm8 runs again. It never
   found the port before, so a device that didn't come back by itself needed
   a replug.

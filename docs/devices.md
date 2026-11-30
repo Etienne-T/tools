@@ -80,7 +80,9 @@ orchard session [--timeout SECONDS] -- COMMAND…
 
 keeps one device for a whole script. It picks the device, locks it, runs
 COMMAND and ends with its exit status. Every `orchard` inside works on
-that device without naming it, also after it changed modes, and they share
+that device without naming it, also after it changed modes and once it
+runs Linux (`shell`, `exec`, `push`, `pull`, `ssh-access`, `capture-adt`;
+see [remote.md](remote.md)), and they share
 what was learned about it: its identity, which only the boot ROM and iBoot
 report.
 

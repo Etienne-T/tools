@@ -8,11 +8,13 @@ publish.workspace = true
 
 [dependencies]
 orchard-cache.workspace = true
+orchard-device.workspace = true
 orchard-usb.workspace = true
 sha2.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+socket2 = { version = "0.6", features = ["all"] }
 
 [dev-dependencies]
 tempfile.workspace = true

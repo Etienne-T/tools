@@ -147,6 +147,17 @@ impl StorageLayout {
         self.partitions.iter().filter(|p| p.first_lba > apfs.last_lba).map(|p| p.id.clone()).collect()
     }
 
+    /// Whether the storage is already split with this container size: APFS
+    /// and its partition both have it, and only free space follows. APFS
+    /// shrunk while its partition kept the old size (a split that ended
+    /// between the two) is not: the partition still holds Omarchy A's space.
+    pub fn split_as(&self, apfs_bytes: i64) -> bool {
+        let apfs = self.apfs().unwrap();
+        self.following().is_empty()
+            && self.container_bytes == apfs_bytes
+            && (apfs.last_lba - apfs.first_lba + 1) * self.sector_size == apfs_bytes
+    }
+
     /// The container size that leaves `omarchy_gb` for Omarchy A.
     pub fn apfs_bytes_for(&self, omarchy_gb: u32) -> Result<i64> {
         let bytes = self.splittable_bytes() - i64::from(omarchy_gb) * 1_000_000_000;
@@ -265,6 +276,16 @@ const RETRY: Duration = Duration::from_secs(2);
 /// How often the helper's log is copied while connected.
 const LOG_EVERY: Duration = Duration::from_secs(30);
 
+/// Why a split whose outcome the iPad couldn't confirm ended, and what clears
+/// it: the iPad refuses every new split until it restarts. Kept for every later
+/// refusal, which would otherwise only say that an outcome is unknown.
+fn unknown_outcome(op: &Operation) -> Option<String> {
+    (op.status == "unknown").then(|| {
+        let why = op.message.as_deref().map(str::trim).filter(|m| !m.is_empty()).unwrap_or("The split stopped.");
+        format!("{why} Restart your iPad, then try again.")
+    })
+}
+
 /// Copies the helper's log to `logs/companion-<udid>.log` (best effort).
 fn save_log(client: &mut Client, logs: &Path, udid: &str) {
     match client.log() {
@@ -317,7 +338,7 @@ fn run(jobs: Receiver<Job>, events: Sender<Event>, logs: std::path::PathBuf) {
                     let replacing = s.layout.following();
                     // Already split exactly so (only free space after APFS, the
                     // same size, e.g. after an accidental close): nothing to do.
-                    if replacing.is_empty() && bytes == s.layout.container_bytes {
+                    if s.layout.split_as(bytes) {
                         let _ = events.send(Event::SplitFinished { ok: true });
                         return Ok(());
                     }
@@ -330,12 +351,12 @@ fn run(jobs: Receiver<Job>, events: Sender<Event>, logs: std::path::PathBuf) {
                 if let Err(e) = result {
                     split_pending = false;
                     eprintln!("companion: split: {e}");
-                    let _ = events.send(Event::SplitRefused(e.to_string()));
-                    if let Some(s) = session.as_mut() {
-                        if let Ok(fresh) = s.client.snapshot() {
-                            s.layout = fresh.layout;
-                            let _ = events.send(Event::IpadosReady { layout: s.layout.flow_layout() });
-                        }
+                    let fresh = session.as_mut().and_then(|s| s.client.snapshot().ok());
+                    let why = fresh.as_ref().and_then(|f| f.operation.as_ref()).and_then(unknown_outcome).unwrap_or_else(|| e.to_string());
+                    let _ = events.send(Event::SplitRefused(why));
+                    if let (Some(s), Some(fresh)) = (session.as_mut(), fresh) {
+                        s.layout = fresh.layout;
+                        let _ = events.send(Event::IpadosReady { layout: s.layout.flow_layout() });
                     }
                 }
             }
@@ -433,7 +454,8 @@ fn run(jobs: Receiver<Job>, events: Sender<Event>, logs: std::path::PathBuf) {
                     Some("stopped" | "unknown") => {
                         s.splitting = false;
                         split_pending = false;
-                        let why = snapshot.operation.and_then(|o| o.message).unwrap_or_else(|| "The split stopped.".into());
+                        let op = snapshot.operation.as_ref();
+                        let why = op.and_then(unknown_outcome).or_else(|| op.and_then(|o| o.message.clone())).unwrap_or_else(|| "The split stopped.".into());
                         eprintln!("companion: split stopped: {why}");
                         let _ = events.send(Event::SplitRefused(why));
                         // The split is chosen again from the layout as it is now.
@@ -542,5 +564,29 @@ mod tests {
         assert_eq!(bytes % 4096, 0);
         assert_eq!((s.layout.splittable_bytes() - bytes) / 1_000_000, 8000);
         assert!(s.layout.apfs_bytes_for(20).is_err());
+    }
+
+    #[test]
+    fn an_unknown_outcome_keeps_its_reason_and_asks_for_a_restart() {
+        let op = |status: &str, message: Option<&str>| Operation { status: status.into(), message: message.map(Into::into), plan: None };
+        assert_eq!(
+            unknown_outcome(&op("unknown", Some("The worker exited."))).as_deref(),
+            Some("The worker exited. Restart your iPad, then try again.")
+        );
+        assert_eq!(unknown_outcome(&op("unknown", None)).as_deref(), Some("The split stopped. Restart your iPad, then try again."));
+        assert!(unknown_outcome(&op("stopped", Some("Storage changed."))).is_none());
+    }
+
+    #[test]
+    fn a_shrunk_apfs_in_its_old_partition_is_not_split_yet() {
+        let mut raw = snapshot();
+        // APFS shrunk to 4,000,000 blocks; its partition still reaches the end.
+        raw["layout"]["containerBytes"] = json!(4_000_000i64 * 4096 - 97_656 * 4096);
+        let s = parse(raw.clone());
+        let bytes = s.layout.container_bytes;
+        assert!(!s.layout.split_as(bytes), "the partition still has to shrink");
+        // Both shrunk: done.
+        raw["layout"]["partitions"][1]["lastLBA"] = json!(3_999_999);
+        assert!(parse(raw).layout.split_as(bytes));
     }
 }

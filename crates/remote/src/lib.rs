@@ -11,11 +11,19 @@
 //! given by hand (`--host`) is trusted as `ssh` trusts a new one: on first
 //! use. Without SSH, a file up to 16 MiB goes over the serial console.
 //! Every file is checked by its SHA-256 after it is copied.
+//!
+//! Several devices can run at once, each worked on by its own session: the
+//! device flags (`--ecid`, `--location`) or the surrounding `orchard
+//! session` say which one is meant. Every system has the same address on
+//! its USB network, so SSH goes out through that device's own network
+//! interface ([`proxy`]).
 pub mod access;
+pub mod proxy;
 pub mod serial;
 pub mod ssh;
 
 use orchard_cache::{Code, Context, Error, Result};
+use orchard_device::select::Selector;
 use orchard_usb::{Device, Mode, System};
 use serial::{quote, Console, Tty};
 use sha2::{Digest, Sha256};
@@ -36,6 +44,9 @@ pub struct Reach {
     pub host: Option<String>,
     /// With `host`: it is a RAM payload, reached as root.
     pub ram: bool,
+    /// Which device on USB; empty: the surrounding session's, else the one
+    /// running system.
+    pub device: Selector,
 }
 
 /// The device a command works on.
@@ -43,6 +54,8 @@ pub struct Target {
     pub device: Device,
     /// Its serial console, where the computer found one.
     pub console: Option<PathBuf>,
+    /// Its USB network interface on this computer, where it found one.
+    pub interface: Option<String>,
 }
 
 impl Target {
@@ -61,32 +74,50 @@ impl Target {
     }
 }
 
-/// The one running RAM payload on USB, else the one installed system.
-pub fn target() -> Result<Target> {
+/// The running system the selector means: without device flags, the
+/// surrounding session's device, else the one running system on USB.
+pub fn target(device: &Selector) -> Result<Target> {
     let listed = orchard_usb::list().map_err(|e| Error::new(Code::Usb, e.to_string()))?;
-    choose(&listed, &orchard_usb::serial_ports(&listed))
+    let found = choose(&listed, &orchard_device::session::in_session(device), None)?;
+    Ok(found.found(&listed))
 }
 
-fn choose(listed: &[Device], consoles: &[Option<PathBuf>]) -> Result<Target> {
-    let of = |system: System| -> Vec<usize> {
-        (0..listed.len())
-            .filter(|&i| listed[i].mode == Mode::Linux && listed[i].system == Some(system))
-            .collect()
+/// The index of the one running system in `listed` that `device` matches,
+/// of the kind `system` when given.
+fn choose(listed: &[Device], device: &Selector, system: Option<System>) -> Result<Chosen> {
+    let named = device.ecid.is_some() || device.location.is_some();
+    let running: Vec<usize> = (0..listed.len())
+        .filter(|&i| listed[i].mode == Mode::Linux && listed[i].system.is_some() && device.matches(&listed[i]))
+        .collect();
+    let which = match system {
+        Some(System::Installed) => "running installed system",
+        _ => "running RAM payload or installed system",
     };
-    let (payloads, systems) = (of(System::Ram), of(System::Installed));
-    let index = match (payloads.as_slice(), systems.as_slice()) {
-        ([one], _) => *one,
-        ([], [one]) => *one,
-        ([], []) => {
-            return Err(Error::new(Code::NoDevice, "no running RAM payload or installed system is connected")
-                .hint("orchard devices lists what is there; a payload needs its USB session, a system its USB network"))
+    let fits: Vec<usize> = running.iter().copied().filter(|&i| system.is_none_or(|s| listed[i].system == Some(s))).collect();
+    match (fits.as_slice(), named) {
+        ([one], _) => Ok(Chosen(*one)),
+        ([], true) if !running.is_empty() => Err(Error::new(Code::NoDevice, format!("the device named is not a {which}"))),
+        ([], true) => Err(Error::new(Code::NoDevice, format!("no {which} matches the device named"))
+            .hint("orchard devices lists the devices with their locations")),
+        ([], false) => Err(Error::new(Code::NoDevice, format!("no {which} is connected"))
+            .hint("orchard devices lists what is there; a payload needs its USB session, a system its USB network")),
+        (_, _) => Err(Error::new(Code::Ambiguous, format!("{} of them are connected: which one?", fits.len()))
+            .hint("choose one with --location or --ecid (orchard devices lists them), work inside orchard session, or reach one by its address with --host")),
+    }
+}
+
+/// A device in a listing, chosen.
+struct Chosen(usize);
+
+impl Chosen {
+    fn found(self, listed: &[Device]) -> Target {
+        let Chosen(i) = self;
+        Target {
+            device: listed[i].clone(),
+            console: orchard_usb::serial_ports(&listed[i..=i]).remove(0),
+            interface: orchard_usb::network_interfaces(&listed[i..=i]).remove(0),
         }
-        _ => {
-            return Err(Error::new(Code::Ambiguous, "more than one running system is connected")
-                .hint("connect one, or reach one by its address with --host"))
-        }
-    };
-    Ok(Target { device: listed[index].clone(), console: consoles.get(index).cloned().flatten() })
+    }
 }
 
 /// This computer's keys and what it remembers, in the cache.
@@ -184,7 +215,7 @@ pub fn connect(cache: &Path, reach: &Reach) -> Result<Vec<OsString>> {
         let user = keys.user(reach.user.as_deref(), None)?;
         return Ok(ssh::system(&keys.system_identity()?, &keys.systems.join("known_hosts"), &user, host, None));
     }
-    let target = target()?;
+    let target = target(&reach.device)?;
     let check = || target.check();
     if !target.payload() {
         // The unit's own name on USB, where it gives one: its host key and
@@ -193,6 +224,7 @@ pub fn connect(cache: &Path, reach: &Reach) -> Result<Vec<OsString>> {
         let user = keys.user(reach.user.as_deref(), unit)?;
         let alias = unit.map(alias);
         let argv = ssh::system(&keys.system_identity()?, &keys.systems.join("known_hosts"), &user, ssh::HOST, alias.as_deref());
+        let argv = through(argv, &target)?;
         ssh::wait(&argv, &check, Duration::from_secs(20))?;
         return Ok(argv);
     }
@@ -209,37 +241,63 @@ pub fn connect(cache: &Path, reach: &Reach) -> Result<Vec<OsString>> {
     }
     let (boot, key) = boot_and_key(&printed)?;
     let pinned = format!("{} {key}\n", ssh::HOST);
-    let hosts = keys.payloads.join(format!("known_hosts-{boot}"));
+    // Kept per device: another device's payload has a key of its own.
+    let port = port_name(&target.device.location);
+    let hosts = keys.payloads.join(format!("known_hosts-{port}-{boot}"));
     match std::fs::read_to_string(&hosts) {
         Ok(known) if known != pinned => {
             return Err(Error::new(Code::Refused, "the payload's SSH host key changed although it did not start anew"))
         }
         Ok(_) => {}
         Err(_) => {
-            // An earlier start's key is of no use any more.
+            // An earlier start's key on this device is of no use any more.
             for old in std::fs::read_dir(&keys.payloads).into_iter().flatten().flatten() {
-                if old.file_name().to_string_lossy().starts_with("known_hosts-") {
+                if earlier_start(&old.file_name().to_string_lossy(), &port) {
                     let _ = std::fs::remove_file(old.path());
                 }
             }
             private(&hosts, &pinned)?;
         }
     }
-    let argv = ssh::payload(&identity, &hosts, ssh::HOST, true);
+    let argv = through(ssh::payload(&identity, &hosts, ssh::HOST, true), &target)?;
     ssh::wait(&argv, &check, Duration::from_secs(20))?;
     Ok(argv)
 }
 
-/// The one running installed system on USB, for [`grant`], and the user an
-/// install here remembered for it, if any.
-pub fn installed(cache: &Path) -> Result<(Target, Option<String>)> {
-    let listed = orchard_usb::list().map_err(|e| Error::new(Code::Usb, e.to_string()))?;
-    let consoles = orchard_usb::serial_ports(&listed);
-    let systems: Vec<usize> = (0..listed.len()).filter(|&i| listed[i].mode == Mode::Linux && listed[i].system == Some(System::Installed)).collect();
-    let [one] = systems.as_slice() else {
-        return Err(Error::new(if systems.is_empty() { Code::NoDevice } else { Code::Ambiguous }, "connect exactly one running installed system"));
+/// A USB location as a word for a file name.
+fn port_name(location: &str) -> String {
+    location.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
+}
+
+/// Whether `name` is the pinned key file of an earlier start of the payload
+/// on the device at `port`: `known_hosts-PORT-BOOTID`, or the older
+/// `known_hosts-BOOTID` kept for whatever device was there.
+fn earlier_start(name: &str, port: &str) -> bool {
+    let Some(rest) = name.strip_prefix("known_hosts-") else {
+        return false;
     };
-    let target = Target { device: listed[*one].clone(), console: consoles.get(*one).cloned().flatten() };
+    let boot_id = |s: &str| s.len() == 36 && s.bytes().all(|b| b == b'-' || b.is_ascii_hexdigit());
+    boot_id(rest) || rest.strip_prefix(port).and_then(|r| r.strip_prefix('-')).is_some_and(boot_id)
+}
+
+/// The `ssh` command line, made to go out through the device's own network
+/// interface where this computer found it.
+fn through(argv: Vec<OsString>, target: &Target) -> Result<Vec<OsString>> {
+    let Some(interface) = &target.interface else {
+        return Ok(argv);
+    };
+    let program = std::env::current_exe().context("this program's path")?;
+    let program = program.to_str().ok_or_else(|| Error::new(Code::Unsupported, "this program's path is not UTF-8"))?;
+    Ok(ssh::through(argv, &proxy::command(program, interface)))
+}
+
+/// The running installed system the selector means, for [`grant`] (as
+/// [`target`] chooses it), and the user an install here remembered for it,
+/// if any.
+pub fn installed(cache: &Path, device: &Selector) -> Result<(Target, Option<String>)> {
+    let listed = orchard_usb::list().map_err(|e| Error::new(Code::Usb, e.to_string()))?;
+    let chosen = choose(&listed, &orchard_device::session::in_session(device), Some(System::Installed))?;
+    let target = chosen.found(&listed);
     let user = Keys::new(cache).user(None, target.device.identity.unit.as_deref()).ok();
     Ok((target, user))
 }
@@ -279,8 +337,8 @@ fn adt_partition(table: &str) -> Result<(u32, usize)> {
 
 /// Apple's device tree as the running RAM payload has it, read over its USB
 /// serial console, and the device it came from. Nothing is written there.
-pub fn adt() -> Result<(Target, Vec<u8>)> {
-    let target = target()?;
+pub fn adt(device: &Selector) -> Result<(Target, Vec<u8>)> {
+    let target = target(device)?;
     if !target.payload() {
         return Err(Error::new(Code::Unsupported, "an installed system's serial console is a login, not a shell")
             .hint("capture the device tree from a RAM payload on the same device"));
@@ -425,7 +483,7 @@ pub fn push(cache: &Path, reach: &Reach, local: &Path, remote: &str, over_serial
         if size as usize > serial::LIMIT {
             return Err(Error::new(Code::TooLarge, "a serial transfer is up to 16 MiB; larger files go over SSH"));
         }
-        let mut console = console(&target()?)?;
+        let mut console = console(&target(&reach.device)?)?;
         let data = std::fs::read(local).context(local.display())?;
         // Asked first, in a shell of its own: a place that cannot be written
         // ends here, before any byte of the file is sent.
@@ -470,7 +528,7 @@ pub fn pull(cache: &Path, reach: &Reach, remote: &str, local: &Path, over_serial
     name.push(".part");
     let part = local.with_file_name(name);
     let expected = if over_serial {
-        let mut console = console(&target()?)?;
+        let mut console = console(&target(&reach.device)?)?;
         let (code, printed) = console.run(&format!("wc -c < {from}; sha256sum {from}"), Duration::from_secs(25))?;
         let mut words = printed.split_whitespace();
         let size = words.next().filter(|_| code == 0).and_then(|n| n.parse::<usize>().ok());
@@ -506,18 +564,47 @@ mod tests {
     }
 
     #[test]
-    fn the_payload_goes_before_the_installed_system_and_two_are_too_many() {
+    fn one_running_system_is_chosen_and_two_need_a_name() {
         let ram = device(Some(System::Ram), "1");
         let installed = device(Some(System::Installed), "2");
         let other = device(None, "3");
-        let console = Some(PathBuf::from("/dev/cu.usbmodem1"));
-        let picked = choose(&[other.clone(), installed.clone(), ram.clone()], &[None, None, console.clone()]).unwrap();
-        assert_eq!((picked.device.location.as_str(), picked.payload(), picked.console), ("1", true, console));
-        let picked = choose(&[other.clone(), installed.clone()], &[None, None]).unwrap();
-        assert!(!picked.payload() && picked.device.location == "2");
-        assert_eq!(choose(&[other], &[None]).err().unwrap().code, Code::NoDevice);
-        assert_eq!(choose(&[ram.clone(), ram], &[None, None]).err().unwrap().code, Code::Ambiguous);
-        assert_eq!(choose(&[installed.clone(), installed], &[None, None]).err().unwrap().code, Code::Ambiguous);
+        let any = Selector::default();
+        let at = |location: &str| Selector { location: Some(location.into()), ..Selector::default() };
+        let pick = |listed: &[Device], device: &Selector, system| choose(listed, device, system).map(|Chosen(i)| listed[i].location.clone());
+        let code = |listed: &[Device], device: &Selector, system| choose(listed, device, system).err().unwrap().code;
+        // Alone, each is found without a name.
+        assert_eq!(pick(&[other.clone(), ram.clone()], &any, None).unwrap(), "1");
+        assert_eq!(pick(&[other.clone(), installed.clone()], &any, None).unwrap(), "2");
+        assert_eq!(code(&[other.clone()], &any, None), Code::NoDevice);
+        // Two running systems: another session's device is never guessed.
+        let both = [other.clone(), installed.clone(), ram.clone()];
+        assert_eq!(code(&both, &any, None), Code::Ambiguous);
+        assert_eq!(code(&[ram.clone(), device(Some(System::Ram), "4")], &any, None), Code::Ambiguous);
+        assert_eq!(pick(&both, &at("1"), None).unwrap(), "1");
+        assert_eq!(pick(&both, &at("2"), None).unwrap(), "2");
+        assert_eq!(code(&both, &at("3"), None), Code::NoDevice);
+        assert_eq!(code(&both, &at("9"), None), Code::NoDevice);
+        // An installed system is what ssh-access wants: the payload beside
+        // it is no question, but naming the payload is a mistake.
+        assert_eq!(pick(&both, &any, Some(System::Installed)).unwrap(), "2");
+        assert_eq!(code(&both, &at("1"), Some(System::Installed)), Code::NoDevice);
+        // By ECID, in any spelling.
+        let mut known = ram.clone();
+        known.identity.ecid = Some("000A45D028BBE0A6".into());
+        let by_ecid = Selector { ecid: Some("0xa45d028bbe0a6".into()), ..Selector::default() };
+        assert_eq!(pick(&[installed.clone(), known], &by_ecid, None).unwrap(), "1");
+    }
+
+    #[test]
+    fn each_device_keeps_its_own_pinned_key() {
+        let boot = "0b1c2d3e-0000-4000-8000-0123456789ab";
+        assert_eq!(port_name("0x2100000"), "0x2100000");
+        assert_eq!(port_name("001-2.3"), "001-2-3");
+        assert!(earlier_start(&format!("known_hosts-0x2100000-{boot}"), "0x2100000"));
+        assert!(earlier_start(&format!("known_hosts-{boot}"), "0x2100000"));
+        assert!(!earlier_start(&format!("known_hosts-0x1100000-{boot}"), "0x2100000"));
+        assert!(!earlier_start("network_known_hosts", "0x2100000"));
+        assert!(!earlier_start("id_ed25519", "0x2100000"));
     }
 
     #[test]
@@ -564,7 +651,7 @@ mod tests {
             std::fs::create_dir_all(dir.path().join(sub)).unwrap();
             std::fs::write(dir.path().join(sub).join("id_ed25519"), "key").unwrap();
         }
-        let reach = |user: Option<&str>, host: Option<&str>, ram| Reach { user: user.map(str::to_owned), host: host.map(str::to_owned), ram };
+        let reach = |user: Option<&str>, host: Option<&str>, ram| Reach { user: user.map(str::to_owned), host: host.map(str::to_owned), ram, device: Selector::default() };
         let argv = connect(dir.path(), &reach(None, Some("10.0.0.5"), true)).unwrap();
         assert_eq!(argv.last().unwrap(), "root@10.0.0.5");
         let argv = connect(dir.path(), &reach(Some("tablet"), Some("ipad.local"), false)).unwrap();

@@ -87,6 +87,10 @@ pub struct Engine {
     /// The filesystems of the partitions after iOS, for the layout last probed.
     probed: Mutex<(String, Vec<Held>)>,
     log: Mutex<Option<std::fs::File>>,
+    /// Why the last split ended with an outcome the resize engine couldn't
+    /// confirm, and that a restart clears it. The engine refuses every split
+    /// until then; this stays the reason shown instead of its generic refusal.
+    unknown_outcome: Mutex<Option<String>>,
 }
 
 fn now() -> f64 {
@@ -110,6 +114,7 @@ impl Engine {
             attempt: AtomicU64::new(0),
             probed: Mutex::new((String::new(), Vec::new())),
             log: Mutex::new(log),
+            unknown_outcome: Mutex::new(None),
         });
         engine.say(&format!("started for {} ({})", engine.config.machine, engine.config.index));
         let worker = engine.clone();
@@ -220,7 +225,8 @@ impl Engine {
 
     pub fn split_refused(self: &Arc<Self>, message: &str) {
         self.say(&format!("split refused: {message}"));
-        let _ = self.dispatch(Event::SplitRefused(message.into()));
+        let why = self.unknown_outcome.lock().expect("unknown outcome lock").clone().unwrap_or_else(|| message.into());
+        let _ = self.dispatch(Event::SplitRefused(why));
     }
 
     fn read_snapshot(&self, snapshot: &Value) -> Result<(Storage, Option<Operation>)> {
@@ -267,6 +273,7 @@ impl Engine {
             issue,
         };
         let op = &snapshot["operation"];
+        *self.unknown_outcome.lock().expect("unknown outcome lock") = None;
         let operation = match op["id"].as_str() {
             None => None,
             Some(id) => {
@@ -278,9 +285,9 @@ impl Engine {
                     Some("completed") => OperationStatus::Completed,
                     _ => OperationStatus::Stopped,
                 };
-                let message = op["message"].as_str().map(str::to_owned).or_else(|| {
-                    (op["status"].as_str() == Some("unknown")).then(|| "The split was interrupted and its outcome is not known.".to_owned())
-                });
+                let unknown = unknown_outcome(op, &self.config.kind);
+                *self.unknown_outcome.lock().expect("unknown outcome lock") = unknown.clone();
+                let message = unknown.or_else(|| op["message"].as_str().map(str::to_owned));
                 Some(Operation {
                     id: id.to_owned(),
                     status,
@@ -531,6 +538,16 @@ impl Engine {
 }
 
 /// A partition's number, from its node's name (`disk0s2`).
+/// For a split whose outcome the resize engine couldn't confirm: why it
+/// ended, and that a restart clears it (the engine refuses every split until
+/// then). None for any other operation.
+fn unknown_outcome(op: &Value, kind: &str) -> Option<String> {
+    (op["status"].as_str() == Some("unknown")).then(|| {
+        let why = op["message"].as_str().map(str::trim).filter(|m| !m.is_empty()).unwrap_or("The split was interrupted and its outcome is not known.");
+        format!("{why} Restart your {kind}, then try again.")
+    })
+}
+
 fn node_number(partition: &Value) -> u32 {
     partition["bsdName"].as_str().and_then(|name| name.rsplit('s').next()?.parse().ok()).unwrap_or(0)
 }
@@ -585,3 +602,20 @@ fn unpack_board_data(archive: &[u8], dir: &Path) -> Result<()> {
 }
 
 use sha2::Digest as _;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unknown_outcome_keeps_its_reason_and_asks_for_a_restart() {
+        let op = json!({"status": "unknown", "message": "The worker exited."});
+        assert_eq!(unknown_outcome(&op, "iPad").as_deref(), Some("The worker exited. Restart your iPad, then try again."));
+        let silent = json!({"status": "unknown"});
+        assert_eq!(
+            unknown_outcome(&silent, "iPhone").as_deref(),
+            Some("The split was interrupted and its outcome is not known. Restart your iPhone, then try again.")
+        );
+        assert!(unknown_outcome(&json!({"status": "stopped", "message": "Storage changed."}), "iPad").is_none());
+    }
+}
