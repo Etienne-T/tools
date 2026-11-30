@@ -12,8 +12,23 @@ orchard pull /var/log/messages .log # a file from it
 
 ## Which system
 
-The one running RAM payload on USB; with none, the one installed system.
-Two of a kind is `ambiguous`: connect one, or name an address with `--host`.
+The device that `--location` or `--ecid` names (as `orchard devices` lists
+them); without them, inside `orchard session`, the session's device; else
+the one running system on USB. Two running systems and no name is
+`ambiguous`: several agents can each work on a device of their own, and
+none of them reaches another's by accident.
+
+```sh
+orchard exec --location 0x2100000 -- uname -a
+orchard session --location 0x1100000 -- sh -c 'orchard push app /root/app && orchard exec -- /root/app'
+```
+
+Every system has the same address on its USB network (172.16.42.1), so
+the address alone does not say which device answers. SSH therefore goes
+out through the device's own network interface on this computer (found by
+its USB location, as its serial console is), with `orchard net-proxy` as
+its `ProxyCommand`. Plain `ssh USER@172.16.42.1` still works with one
+device on the cable.
 
 ## How it is reached
 
@@ -24,7 +39,8 @@ Two of a kind is `ambiguous`: connect one, or name an address with `--host`.
 
 - **A payload's host key** is new each time it starts. It is read over the
   USB serial console, which is the cable and so trusted, and pinned for that
-  start: nothing else on the network can stand in for the device.
+  start and that USB port: nothing else on the network can stand in for the
+  device, and a payload on another device keeps its own.
 - **An installed system's host key** is learned on the first connection and
   kept under the unit's own name, which the system says on USB: every
   device on the cable has the same address, and two tablets are still two

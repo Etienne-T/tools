@@ -3935,8 +3935,10 @@ version = "0.3.4"
 dependencies = [
  "libc",
  "orchard-cache",
+ "orchard-device",
  "orchard-usb",
  "sha2 0.10.9",
+ "socket2",
  "tempfile",
 ]
 
