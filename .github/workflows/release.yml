@@ -117,6 +117,8 @@ jobs:
       - name: Build (Apple Silicon and Intel)
         if: github.event_name != 'pull_request'
         env:
+          # The installer's run log names the commit it was built from.
+          ORCHARD_BUILD: ${{ github.sha }}
           MACOSX_DEPLOYMENT_TARGET: '11.0'
         run: |
           cargo build --release -p orchard-installer-app
@@ -223,6 +225,9 @@ jobs:
 
       - name: Build
         if: github.event_name != 'pull_request'
+        env:
+          # The installer's run log names the commit it was built from.
+          ORCHARD_BUILD: ${{ github.sha }}
         run: |
           cargo build --release -p orchard-installer-app
           mkdir -p out/linux

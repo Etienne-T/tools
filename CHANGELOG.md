@@ -17,6 +17,13 @@ and fails if it is missing or empty.
   on Linux systems that stop usbmuxd while no device runs iOS (Fedora does):
   the wait for iOS goes on until usbmuxd is back.
 
+### Installer and launcher
+
+- The run log's first line names the commit the app was built from and the
+  computer (for example `orchard 0.3.2 (4f9a35f2c838), linux x86_64`), as
+  the command line's does, and the log says which palera1n release each
+  fetch brings.
+
 ## [0.3.1] - 2026-11-30
 
 ### Command line
