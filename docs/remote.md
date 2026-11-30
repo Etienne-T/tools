@@ -28,7 +28,9 @@ the address alone does not say which device answers. SSH therefore goes
 out through the device's own network interface on this computer (found by
 its USB location, as its serial console is), with `orchard net-proxy` as
 its `ProxyCommand`. Plain `ssh USER@172.16.42.1` still works with one
-device on the cable.
+device on the cable. A Linux kernel before 5.7 lets only root bind a
+connection to an interface; there the connection goes where the routing
+sends it, which reaches the device when it is the only one.
 
 ## How it is reached
 

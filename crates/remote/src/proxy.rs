@@ -63,8 +63,22 @@ fn bound(interface: &str, address: &SocketAddr) -> Result<socket2::Socket> {
     use socket2::{Domain, Socket, Type};
     let failed = |e: std::io::Error| Error::new(Code::Io, format!("{interface}: {e}"));
     let socket = Socket::new(Domain::for_address(*address), Type::STREAM, None).map_err(failed)?;
-    socket.bind_device(Some(interface.as_bytes())).map_err(failed)?;
+    match socket.bind_device(Some(interface.as_bytes())) {
+        Ok(()) => {}
+        // Kernels before 5.7 bind a socket to an interface only for root.
+        // SSH must come up all the same: the connection then goes where the
+        // routing sends it, which is the device whenever it is the only one.
+        Err(e) if binding_refused(&e) => {}
+        Err(e) => return Err(failed(e)),
+    }
     Ok(socket)
+}
+
+/// Whether the kernel refused to bind a socket to an interface for lack of
+/// privilege, rather than for a reason that would fail the connection too.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn binding_refused(error: &std::io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(libc::EPERM) | Some(libc::EACCES))
 }
 
 /// Connects through `interface` and passes standard input to the device and
@@ -108,6 +122,13 @@ mod tests {
         assert_eq!(command("/opt/orchard/bin/orchard", "en7"), "/opt/orchard/bin/orchard net-proxy --interface en7 %h %p");
         assert_eq!(command("/Users/a b/orchard", "en7"), "'/Users/a b/orchard' net-proxy --interface en7 %h %p");
         assert_eq!(command("/tmp/100%/orchard", "en7"), "/tmp/100%%/orchard net-proxy --interface en7 %h %p");
+    }
+
+    #[test]
+    fn only_a_missing_privilege_falls_back_to_a_plain_connection() {
+        let error = |code| std::io::Error::from_raw_os_error(code);
+        assert!(binding_refused(&error(libc::EPERM)) && binding_refused(&error(libc::EACCES)));
+        assert!(!binding_refused(&error(libc::ENODEV)) && !binding_refused(&error(libc::EINVAL)));
     }
 
     #[test]
