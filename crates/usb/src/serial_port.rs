@@ -130,7 +130,7 @@ fn find(location: &str, function: Option<Function>) -> Result<Option<PathBuf>, F
 /// port chain, configuration, interface), when it is on the device at
 /// `location`, which discovery writes as `001-2.3`.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
-fn sysfs_interface(name: &str, location: &str) -> Option<u8> {
+pub(crate) fn sysfs_interface(name: &str, location: &str) -> Option<u8> {
     let (device, interface) = name.split_once(':')?;
     let (_configuration, interface) = interface.split_once('.')?;
     let (bus, chain) = device.split_once('-')?;
@@ -141,7 +141,7 @@ fn sysfs_interface(name: &str, location: &str) -> Option<u8> {
 
 /// Finding the port in the macOS I/O registry, as `ioreg` prints it.
 #[cfg(target_os = "macos")]
-mod registry {
+pub(crate) mod registry {
     use super::*;
     use plist::Value;
     use std::io::Read;
@@ -234,6 +234,22 @@ mod registry {
         }
     }
 
+    /// The name of the network interface below the device at `location`
+    /// (`en7`), as macOS names an Ethernet function's interface.
+    pub fn network_interface(registry: &Value, location: u64) -> Option<String> {
+        fn below(node: &Value) -> Option<String> {
+            let name = string(node, "BSD Name").filter(|name| crate::network::ethernet_name(name));
+            name.map(str::to_owned).or_else(|| children(node).iter().find_map(below))
+        }
+        fn device(node: &Value, location: u64) -> Option<String> {
+            if string(node, "IOObjectClass") == Some("IOUSBHostDevice") && integer(node, "locationID") == Some(location) {
+                return below(node);
+            }
+            children(node).iter().find_map(|child| device(child, location))
+        }
+        registry.as_array()?.iter().find_map(|root| device(root, location))
+    }
+
     /// The port of `function` on the device at `location`; with None, the
     /// port of its lowest interface.
     pub fn port(
@@ -303,6 +319,28 @@ mod registry {
             assert_eq!(port(0x200000, [0, 1]), Some("/dev/cu.other".into()));
             assert_eq!(port(0x200000, [2, 3]), None);
             assert_eq!(port(0x300000, [0, 1]), None);
+        }
+
+        #[test]
+        fn finds_the_network_interface_of_the_device_at_the_location() {
+            let interface = |name: &str| {
+                let mut node = Dictionary::new();
+                node.insert("IOObjectClass".into(), "IOEthernetInterface".into());
+                node.insert("BSD Name".into(), name.into());
+                let mut function = Dictionary::new();
+                function.insert("bInterfaceNumber".into(), 4u64.into());
+                function.insert("IORegistryEntryChildren".into(), Value::Array(vec![Value::Dictionary(node)]));
+                Value::Dictionary(function)
+            };
+            let registry = Value::Array(vec![
+                device(0x100000, vec![serial(1, "/dev/cu.console"), interface("en7")]),
+                device(0x200000, vec![interface("en8")]),
+                device(0x300000, vec![interface("disk4")]),
+            ]);
+            assert_eq!(network_interface(&registry, 0x100000).as_deref(), Some("en7"));
+            assert_eq!(network_interface(&registry, 0x200000).as_deref(), Some("en8"));
+            assert_eq!(network_interface(&registry, 0x300000), None);
+            assert_eq!(network_interface(&registry, 0x400000), None);
         }
 
         #[test]

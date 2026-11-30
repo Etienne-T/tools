@@ -63,6 +63,14 @@ pub fn system(identity: &Path, hosts: &Path, user: &str, host: &str, alias: Opti
     argv
 }
 
+/// `argv` going out through `proxy`, a command line `ssh` runs to reach the
+/// address instead of connecting itself.
+pub fn through(mut argv: Vec<OsString>, proxy: &str) -> Vec<OsString> {
+    let address = argv.pop().expect("an ssh command line ends with its address");
+    argv.extend([OsString::from("-o"), format!("ProxyCommand={proxy}").into(), address]);
+    argv
+}
+
 /// An address given by hand: never something `ssh` would read as an
 /// option, a user or a port.
 pub fn valid_host(host: &str) -> bool {
@@ -170,6 +178,13 @@ mod tests {
 
     fn line(argv: &[OsString]) -> String {
         argv.iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn a_proxy_goes_before_the_address() {
+        let argv = through(payload(Path::new("i"), Path::new("h"), HOST, true), "orchard net-proxy en7 %h %p");
+        let text = line(&argv);
+        assert!(text.ends_with("-o ProxyCommand=orchard net-proxy en7 %h %p root@172.16.42.1"), "{text}");
     }
 
     #[test]

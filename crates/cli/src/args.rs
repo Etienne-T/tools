@@ -113,6 +113,16 @@ pub enum Command {
         port: u16,
         udid: String,
     },
+    /// Pass stdin and stdout to an address through one network interface
+    /// (an ssh ProxyCommand that tells apart devices on USB, which all have
+    /// the same address)
+    #[command(hide = true)]
+    NetProxy {
+        #[arg(long)]
+        interface: String,
+        host: String,
+        port: u16,
+    },
     /// List connected devices
     Devices(DevicesArgs),
     /// Wait until one device shows up in a mode

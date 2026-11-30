@@ -349,7 +349,14 @@ mod tests {
         let outsider = Lock::acquire_in(dir.path(), "0x100000").unwrap_err();
         assert_eq!(outsider.code, Code::Locked);
         drop(passed_on);
-        Lock::acquire_in(dir.path(), "0x100000").unwrap();
+        // Free once the last copy is closed. Another test may be starting a
+        // program right now, whose child holds copies of every descriptor
+        // until it runs: that moment passes.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while let Err(e) = Lock::acquire_in(dir.path(), "0x100000") {
+            assert!(e.code == Code::Locked && std::time::Instant::now() < deadline, "{e:?}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 
     #[cfg(unix)]

@@ -9,6 +9,16 @@ and fails if it is missing or empty.
 
 ## [Unreleased]
 
+### Command line
+
+- Several devices can run Linux on the same computer at once, each worked
+  on by its own agent or script. `shell`, `exec`, `push`, `pull`,
+  `ssh-access` and `capture-adt` take `--location` and `--ecid`, and inside
+  `orchard session` they work on the session's device. SSH reaches each
+  device through its own USB network interface, although every device has
+  the same address. With two running systems and no device named, they
+  ask which one, instead of picking the RAM payload.
+
 ## [0.3.4] - 2026-12-01
 
 ### Installer and launcher

@@ -9,8 +9,8 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-fn reach(args: &ReachArgs) -> Reach {
-    Reach { user: args.user.clone(), host: args.host.clone(), ram: args.ram }
+fn reach(global: &Global, args: &ReachArgs) -> Reach {
+    Reach { user: args.user.clone(), host: args.host.clone(), ram: args.ram, device: global.device.selector(None) }
 }
 
 fn cache(global: &Global) -> Result<PathBuf> {
@@ -23,11 +23,11 @@ fn status(code: i32) -> ExitCode {
 }
 
 pub fn shell(global: &Global, args: &ReachArgs) -> Result<ExitCode> {
-    orchard_remote::shell(&cache(global)?, &reach(args)).map(status)
+    orchard_remote::shell(&cache(global)?, &reach(global, args)).map(status)
 }
 
 pub fn exec(global: &Global, args: &ReachArgs, command: &[String]) -> Result<ExitCode> {
-    orchard_remote::exec(&cache(global)?, &reach(args), command).map(status)
+    orchard_remote::exec(&cache(global)?, &reach(global, args), command).map(status)
 }
 
 #[derive(Serialize)]
@@ -49,11 +49,17 @@ fn copied(done: Copied) -> Output {
 }
 
 pub fn push(global: &Global, args: &ReachArgs, local: &Path, remote: &str, serial: bool) -> Result<Output> {
-    orchard_remote::push(&cache(global)?, &reach(args), local, remote, serial).map(copied)
+    orchard_remote::push(&cache(global)?, &reach(global, args), local, remote, serial).map(copied)
 }
 
 pub fn pull(global: &Global, args: &ReachArgs, remote: &str, local: &Path, serial: bool) -> Result<Output> {
-    orchard_remote::pull(&cache(global)?, &reach(args), remote, local, serial).map(copied)
+    orchard_remote::pull(&cache(global)?, &reach(global, args), remote, local, serial).map(copied)
+}
+
+/// `ssh`'s way to one device on USB: through its own network interface.
+pub fn net_proxy(interface: &str, host: &str, port: u16) -> Result<Output> {
+    orchard_remote::proxy::run(interface, host, port)?;
+    std::process::exit(0)
 }
 
 #[derive(Serialize)]
@@ -103,7 +109,7 @@ fn typed(prompt: &str, hidden: bool) -> Result<String> {
 pub fn ssh_access(global: &Global, user: Option<&str>) -> Result<Output> {
     use orchard_cache::{Code, Error};
     let cache = cache(global)?;
-    let (target, remembered) = orchard_remote::installed(&cache)?;
+    let (target, remembered) = orchard_remote::installed(&cache, &global.device.selector(None))?;
     let user = match user.map(str::to_owned).or(remembered) {
         Some(user) => user,
         None => typed("User on the device: ", false)?.trim().to_owned(),
@@ -188,7 +194,7 @@ pub fn capture_adt(global: &Global, output: &Path) -> Result<Output> {
     if output.symlink_metadata().is_ok() {
         return Err(Error::new(Code::InvalidInput, "the destination exists already").context(output.display()));
     }
-    let (target, tree) = orchard_remote::adt()?;
+    let (target, tree) = orchard_remote::adt(&global.device.selector(None))?;
     let unit = orchard_formats::adt::unit(&tree).map_err(|e| Error::new(Code::Format, e.to_string()))?;
     let store = Store::open(global.cache.as_deref())?;
     let products = target.device.identity.board.as_deref().and_then(|board| {
