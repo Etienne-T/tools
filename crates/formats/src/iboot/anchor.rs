@@ -10,6 +10,9 @@ const ANCHOR: &[u8] = b"Unknown ASN1 type %llu\n\0";
 const MOV_X0_X20: u32 = 0xaa14_03e0;
 const MOV_X0_ZERO: u32 = 0xd280_0000;
 const FRAME_RESTORE: u32 = 0xa94d_7bfd;
+/// `sub wD, wN, #30` with any registers: the authenticator's failure path.
+/// iOS 18.7.10 has `sub w21, w27`, 18.6.2 (on the A12 and the A12X) `sub w20, w23`.
+const SUB_W_30: u32 = 0x5100_7800;
 
 /// The formatting call's destination holds 0x400 bytes, including the NUL.
 /// Percent signs would be interpreted as format conversions by that call.
@@ -138,7 +141,7 @@ fn manifest_gate(data: &[u8]) -> Result<(usize, usize)> {
             || word(data, call - 4) != Some(0xaa15_03e3)
             || word(data, call).unwrap() & 0xfc00_0000 != 0x9400_0000
             || branch & 0xff00_001f != 0x3400_0000
-            || word(data, call + 8) != Some(0x5100_7b75)
+            || word(data, call + 8).unwrap() & 0xffff_fc00 != SUB_W_30
             || word(data, call + 12).unwrap() & 0xfc00_0000 != 0x1400_0000
         {
             continue;

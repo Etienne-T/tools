@@ -11,6 +11,11 @@ and fails if it is missing or empty.
 
 ### Command line
 
+- The ibss route builds its patched iBSS for the A12 iPads (iPad 8, iPad
+  mini 5, iPad Air 3), where it failed before, and for the A12X and A12Z
+  iPad Pros (2018 and 2020). These iPads' last iOS 18 is 18.6.2, and the
+  A12 patcher used to need 18.7.10.
+
 - `orchard run --pongo FILE` starts the device through that Pongo; before, it
   was used for the build only, and the start went through the released one.
 - `orchard resize --checkra1n` no longer stops with "usbmuxd is not running"
