@@ -67,6 +67,11 @@ fn ssh_answers() -> Result<Option<String>> {
     Ok((stream.read_exact(&mut greeting).is_ok() && &greeting == b"SSH-").then_some(udid))
 }
 
+/// usbmuxd is not running: on Linux it may start only once iOS is on USB.
+fn not_running(error: &Error) -> bool {
+    error.code == Code::NotFound
+}
+
 /// Runs checkra1n until the device's SSH server answers, and returns the
 /// device's UDID.
 fn start_ios(executor: &Executor) -> Result<String> {
@@ -94,18 +99,20 @@ fn start_ios(executor: &Executor) -> Result<String> {
     let until = Instant::now() + BOOT;
     let outcome = loop {
         std::thread::sleep(Duration::from_secs(3));
-        match ssh_answers() {
+        let usbmuxd_down = match ssh_answers() {
             Ok(Some(udid)) => break Ok(udid),
-            Err(e) => break Err(e),
-            Ok(None) => {}
-        }
+            Err(e) if !not_running(&e) => break Err(e),
+            waiting => waiting.err(),
+        };
         if let Ok(Some(status)) = child.try_wait() {
             if !status.success() {
                 break Err(fail(format!("checkra1n failed ({status}); its log: {}", log_path.display())));
             }
         }
         if Instant::now() > until {
-            break Err(fail("checkra1n's SSH server did not come up. Unlock the device; if it stays in iOS without the checkra1n app, start again"));
+            break Err(usbmuxd_down.unwrap_or_else(|| {
+                fail("checkra1n's SSH server did not come up. Unlock the device; if it stays in iOS without the checkra1n app, start again")
+            }));
         }
     };
     let _ = child.kill();
@@ -489,6 +496,13 @@ mod tests {
         // Locked or asleep: no answer is not a restart.
         assert!(!refused::<()>(&Err(Error::new(Code::Timeout, "the device does not answer over the cable"))));
         assert!(!refused(&Ok(())));
+    }
+
+    #[test]
+    fn usbmuxd_that_does_not_run_yet_is_waited_for() {
+        let nowhere = std::env::temp_dir().join("orchard-no-usbmuxd-here");
+        assert!(not_running(&usbmux::devices(&nowhere).unwrap_err()));
+        assert!(!not_running(&fail("more than one device running iOS is connected; connect only the one to resize")));
     }
 
     #[test]
