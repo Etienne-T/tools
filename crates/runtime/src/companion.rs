@@ -147,6 +147,17 @@ impl StorageLayout {
         self.partitions.iter().filter(|p| p.first_lba > apfs.last_lba).map(|p| p.id.clone()).collect()
     }
 
+    /// Whether the storage is already split with this container size: APFS
+    /// and its partition both have it, and only free space follows. APFS
+    /// shrunk while its partition kept the old size (a split that ended
+    /// between the two) is not: the partition still holds Omarchy A's space.
+    pub fn split_as(&self, apfs_bytes: i64) -> bool {
+        let apfs = self.apfs().unwrap();
+        self.following().is_empty()
+            && self.container_bytes == apfs_bytes
+            && (apfs.last_lba - apfs.first_lba + 1) * self.sector_size == apfs_bytes
+    }
+
     /// The container size that leaves `omarchy_gb` for Omarchy A.
     pub fn apfs_bytes_for(&self, omarchy_gb: u32) -> Result<i64> {
         let bytes = self.splittable_bytes() - i64::from(omarchy_gb) * 1_000_000_000;
@@ -327,7 +338,7 @@ fn run(jobs: Receiver<Job>, events: Sender<Event>, logs: std::path::PathBuf) {
                     let replacing = s.layout.following();
                     // Already split exactly so (only free space after APFS, the
                     // same size, e.g. after an accidental close): nothing to do.
-                    if replacing.is_empty() && bytes == s.layout.container_bytes {
+                    if s.layout.split_as(bytes) {
                         let _ = events.send(Event::SplitFinished { ok: true });
                         return Ok(());
                     }
@@ -564,5 +575,18 @@ mod tests {
         );
         assert_eq!(unknown_outcome(&op("unknown", None)).as_deref(), Some("The split stopped. Restart your iPad, then try again."));
         assert!(unknown_outcome(&op("stopped", Some("Storage changed."))).is_none());
+    }
+
+    #[test]
+    fn a_shrunk_apfs_in_its_old_partition_is_not_split_yet() {
+        let mut raw = snapshot();
+        // APFS shrunk to 4,000,000 blocks; its partition still reaches the end.
+        raw["layout"]["containerBytes"] = json!(4_000_000i64 * 4096 - 97_656 * 4096);
+        let s = parse(raw.clone());
+        let bytes = s.layout.container_bytes;
+        assert!(!s.layout.split_as(bytes), "the partition still has to shrink");
+        // Both shrunk: done.
+        raw["layout"]["partitions"][1]["lastLBA"] = json!(3_999_999);
+        assert!(parse(raw).layout.split_as(bytes));
     }
 }

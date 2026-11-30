@@ -11,6 +11,9 @@ and fails if it is missing or empty.
 
 ### Installer and launcher
 
+- A split that shrank iPadOS but stopped before its partition was shrunk
+  is finished when the same size is chosen again. The installer took it as
+  done and started the install, which then found no room.
 - When a storage split ends without the iPad being sure of the result, the
   installer (on the Mac and in the app on the device) keeps showing why it
   stopped and says to restart the device before trying again, instead of a
