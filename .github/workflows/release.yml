@@ -593,14 +593,14 @@ jobs:
 
       # Omarchy A's installer is the generic one stamped from the newest
       # release; its own schedule would find this release within half an
-      # hour, this starts it now. Needs OMARCHY_A_ACTIONS_TOKEN: a token
+      # hour, this starts it now. Needs OMARCHY_A_DISPATCH_TOKEN: a token
       # that may run OrchardLinux/omarchy-a's workflows (Actions: write).
       - name: Ask Omarchy A to stamp its installer
         env:
-          GH_TOKEN: ${{ secrets.OMARCHY_A_ACTIONS_TOKEN }}
+          GH_TOKEN: ${{ secrets.OMARCHY_A_DISPATCH_TOKEN }}
         run: |
           if [[ -z "$GH_TOKEN" ]]; then
-            echo "::warning::No OMARCHY_A_ACTIONS_TOKEN secret: Omarchy A's half-hourly schedule stamps the installer from $TAG."
+            echo "::warning::No OMARCHY_A_DISPATCH_TOKEN secret: Omarchy A's half-hourly schedule stamps the installer from $TAG."
             exit 0
           fi
           timeout 60 gh workflow run installer.yml -R OrchardLinux/omarchy-a
