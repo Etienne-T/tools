@@ -224,8 +224,9 @@ impl Store {
     }
 }
 
-/// `~/Library/Caches/orchard2` on macOS; `$XDG_CACHE_HOME/orchard2` or
-/// `~/.cache/orchard2` elsewhere.
+/// `~/Library/Caches/orchard` on macOS; `$XDG_CACHE_HOME/orchard` or
+/// `~/.cache/orchard` elsewhere. The cache of a version from before the
+/// rename (`orchard2` there) moves to it on first use.
 pub fn default_dir() -> Result<PathBuf> {
     let home = || {
         std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| {
@@ -240,7 +241,18 @@ pub fn default_dir() -> Result<PathBuf> {
             _ => home()?.join(".cache"),
         }
     };
-    Ok(base.join("orchard2"))
+    Ok(moved_in(&base))
+}
+
+/// The cache directory `orchard` in `base`; where only the old `orchard2`
+/// is there, it is renamed to it. If that fails the new one starts empty.
+fn moved_in(base: &Path) -> PathBuf {
+    let dir = base.join("orchard");
+    let old = base.join("orchard2");
+    if !dir.exists() && old.is_dir() {
+        let _ = fs::rename(&old, &dir);
+    }
+    dir
 }
 
 /// Checks that a firmware-key cache directory or file is a real one and
@@ -280,6 +292,30 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(Some(dir.path())).unwrap();
         (dir, store)
+    }
+
+    #[test]
+    fn the_cache_from_before_the_rename_moves_to_the_new_name() {
+        let base = tempfile::tempdir().unwrap();
+        let old = base.path().join("orchard2");
+        fs::create_dir_all(old.join("logs")).unwrap();
+        fs::write(old.join("logs/run.log"), b"log").unwrap();
+        let dir = moved_in(base.path());
+        assert_eq!(dir, base.path().join("orchard"));
+        assert_eq!(fs::read(dir.join("logs/run.log")).unwrap(), b"log");
+        assert!(!old.exists());
+        // Once there, the new one is used as it is, whatever else is left.
+        fs::create_dir(&old).unwrap();
+        fs::write(old.join("stray"), b"").unwrap();
+        assert_eq!(moved_in(base.path()), dir);
+        assert!(old.join("stray").exists() && !dir.join("stray").exists());
+    }
+
+    #[test]
+    fn without_an_old_cache_the_new_name_is_used() {
+        let base = tempfile::tempdir().unwrap();
+        assert_eq!(moved_in(base.path()), base.path().join("orchard"));
+        assert!(!base.path().join("orchard").exists());
     }
 
     #[test]

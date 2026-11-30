@@ -77,7 +77,7 @@ pub fn start(executor: &Executor, session: &mut Session<Host>, board: &str, keys
     let board_entered = !chip.entry.is_empty();
     let pwned = match (session.device().identity.pwned.as_deref(), board_entered) {
         (Some(mark), true) if mark == chip.entry => true,
-        (None, true) => return Err(fail(format!("the boot ROM of this chip is entered by a {} board, not by a tool of ours", chip.entry)).hint(format!("plug the device into the board and let it run; `orchard2 devices` then shows {} under Pwned", chip.entry))),
+        (None, true) => return Err(fail(format!("the boot ROM of this chip is entered by a {} board, not by a tool of ours", chip.entry)).hint(format!("plug the device into the board and let it run; `orchard devices` then shows {} under Pwned", chip.entry))),
         (None, false) => false,
         (Some("gaster"), false) => true,
         (Some(other), _) => return Err(fail(format!("the boot ROM was entered by {other}; put the device in DFU mode again"))),

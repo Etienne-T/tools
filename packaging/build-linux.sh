@@ -14,12 +14,12 @@ case $arch in
   x86_64)  platform=linux/arm64; base=localhost/omarchy-a-arch-builder:latest; cross=1 ;;
   *) echo "aarch64 or x86_64" >&2; exit 1 ;;
 esac
-image=orchard2-linux-builder:aarch64
+image=orchard-linux-builder:aarch64
 # Built once; rebuilt only when missing (Arch ARM mirrors can stall).
 podman image exists "$image" || podman build --platform "$platform" --build-arg BASE="$base" -t "$image" packaging/linux
 mkdir -p out/linux
 podman run --rm --platform "$platform" \
-  -v "$PWD:/src:ro" -v "orchard2-target-$arch:/target" -v "orchard2-cargo-$arch:/root/.cargo/registry" \
+  -v "$PWD:/src:ro" -v "orchard-target-$arch:/target" -v "orchard-cargo-$arch:/root/.cargo/registry" \
   -v "$PWD/out/linux:/out" -e CARGO_TARGET_DIR=/target -e CARGO_INCREMENTAL=0 "$image" \
   sh -c "$(if [[ ${cross:-} == 1 ]]; then cat <<'SH'
 set -e

@@ -21,6 +21,19 @@ and fails if it is missing or empty.
 - `orchard resize --checkra1n` no longer stops with "usbmuxd is not running"
   on Linux systems that stop usbmuxd while no device runs iOS (Fedora does):
   the wait for iOS goes on until usbmuxd is back.
+- `orchard launch` and `orchard run` wait for a device whose boot ROM a board
+  enters (usbliter8, such as the iPhone XR) to come in pwned DFU mode, as
+  `orchard install` does, instead of stopping at once: up to 10 minutes
+  (`ORCHARD_PWNED_DFU_SECONDS`), announced with `--json` as the `needs`
+  event `pwned-dfu`. If it doesn't come, or with `--no-wait` at once, they end
+  with status 5.
+- Orchard's cache, with its downloads, builds and run logs, is now in
+  `~/Library/Caches/orchard` (macOS) or `~/.cache/orchard` (Linux), matching
+  the command's name. The first run moves an existing `orchard2` cache there,
+  so nothing is downloaded or built again.
+- A file that is not what it should be (error code `format`) now ends
+  `orchard run` and the other commands with exit status 16 instead of 5.
+  Status 5 means the same everywhere: something is needed from you first.
 
 ### Installer and launcher
 

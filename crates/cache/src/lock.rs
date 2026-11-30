@@ -240,9 +240,9 @@ fn in_use(location: &str, mut file: &File) -> Error {
 
 fn default_dir() -> PathBuf {
     if cfg!(unix) {
-        PathBuf::from("/tmp/orchard2-locks")
+        PathBuf::from("/tmp/orchard-locks")
     } else {
-        std::env::temp_dir().join("orchard2-locks")
+        std::env::temp_dir().join("orchard-locks")
     }
 }
 

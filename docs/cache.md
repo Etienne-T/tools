@@ -29,8 +29,10 @@ local edits when the cache is over its limit, never the newest
 
 ## Where it is
 
-`--cache DIR`, else `ORCHARD_CACHE`, else `~/Library/Caches/orchard2` on
-macOS and `${XDG_CACHE_HOME:-~/.cache}/orchard2` on Linux.
+`--cache DIR`, else `ORCHARD_CACHE`, else `~/Library/Caches/orchard` on
+macOS and `${XDG_CACHE_HOME:-~/.cache}/orchard` on Linux. A cache that an
+older version left under the name `orchard2` there is renamed to `orchard`
+the first time it is used, when no `orchard` is there yet.
 
 | Inside | Holds |
 | --- | --- |

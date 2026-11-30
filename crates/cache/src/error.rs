@@ -29,6 +29,9 @@ pub enum Code {
     Refused,
     /// A producer or a project's build entry failed.
     Build,
+    /// The person has to do something first, such as put the device in
+    /// pwned DFU mode, and it was not waited for or did not happen in time.
+    NeedsInput,
 }
 
 impl Code {
@@ -37,7 +40,7 @@ impl Code {
             Code::InvalidInput => 2,
             Code::NoDevice | Code::Ambiguous => 3,
             Code::Usb => 4,
-            Code::Format => 5,
+            Code::Format => 16,
             Code::Network => 6,
             Code::Io => 7,
             Code::NotFound => 8,
@@ -48,6 +51,7 @@ impl Code {
             Code::DeviceChanged => 13,
             Code::Refused => 14,
             Code::Build => 15,
+            Code::NeedsInput => 5,
         }
     }
 }
@@ -117,5 +121,22 @@ impl From<orchard_formats::Error> for Error {
 impl From<std::io::Error> for Error {
     fn from(e: std::io::Error) -> Error {
         Error::new(Code::Io, e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Code;
+
+    #[test]
+    fn status_5_is_needs_input_alone() {
+        let all = [
+            Code::InvalidInput, Code::NoDevice, Code::Ambiguous, Code::Usb, Code::Format, Code::Network, Code::Io,
+            Code::NotFound, Code::TooLarge, Code::Unsupported, Code::Timeout, Code::Locked, Code::DeviceChanged,
+            Code::Refused, Code::Build, Code::NeedsInput,
+        ];
+        let fives: Vec<_> = all.iter().filter(|c| c.exit_status() == 5).collect();
+        assert_eq!(fives, [&Code::NeedsInput]);
+        assert_eq!(Code::Format.exit_status(), 16);
     }
 }
