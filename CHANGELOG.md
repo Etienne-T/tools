@@ -9,6 +9,14 @@ and fails if it is missing or empty.
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-12-01
+
+### Installer and launcher
+
+- A restart now clears a storage split whose outcome stayed unknown, so a
+  new split can start; before, the iPad refused every split, restarts
+  included (Resize APFS 0.4.8 in the installer's iPad helper).
+
 ## [0.3.4] - 2026-12-01
 
 ### Command line
