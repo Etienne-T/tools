@@ -770,6 +770,19 @@ fn install_reports_progress_and_starts_the_system() {
     assert_eq!((k, d.glyph), (ScreenKind::Starting, Glyph::Wordmark));
 }
 
+/// 12.3b: the started system's ready line only changes the end screen's title.
+#[test]
+fn the_end_screen_says_ready_once_the_system_does() {
+    let mut flow = Flow::new();
+    flow.state = update(App::Installer, installing(), Event::InstallFinished { ok: true }).0;
+    assert!(!flow.system_ready);
+    let (flow, _) = step(App::Installer, flow, Event::SystemReady);
+    assert!(flow.system_ready && matches!(flow.state, State::Starting { .. }));
+    // Anywhere else it means nothing.
+    let (other, _) = step(App::Installer, Flow::new(), Event::SystemReady);
+    assert!(!other.system_ready);
+}
+
 #[test]
 fn unplug_during_install_reconnects_without_restarting() {
     let (s, e) = run(
