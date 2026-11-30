@@ -57,8 +57,8 @@ pub fn describe(catalog: &Catalog, board: &Board, ecid: &str) -> Device {
         sequence,
         support: match board.status.as_str() {
             _ if !reachable => Support::Unsupported,
-            "supported" => Support::Supported,
-            "experimental" => Support::Experimental,
+            // Older board data still says "experimental" for a supported board.
+            "supported" | "experimental" => Support::Supported,
             _ => Support::Unsupported,
         },
         os: OsVersion::Unknown,
@@ -480,7 +480,7 @@ mod tests {
                 &format!("devices/{board}/device.toml"),
                 &format!(
                     "[device]\nname = \"{board}\"\napple_products = [\"iPad{chip},1\"]\ndt_compatible = [\"apple,{board}\"]\n\
-                     [match.dfu]\nchip = {chip}\nboard = 1\n[support]\nstatus = \"experimental\"\n"
+                     [match.dfu]\nchip = {chip}\nboard = 1\n[support]\nstatus = \"supported\"\n"
                 ),
             );
             write(
@@ -490,11 +490,11 @@ mod tests {
         }
         let catalog = Catalog::open(&root).unwrap();
         let support = |name: &str| describe(&catalog, &catalog.board(name).unwrap(), "1").support;
-        assert_eq!(support("wide"), Support::Experimental);
-        assert_eq!(support("plain"), Support::Experimental);
+        assert_eq!(support("wide"), Support::Supported);
+        assert_eq!(support("plain"), Support::Supported);
         // A 32-bit board has its status too: whether a start reaches it is
         // the boot routes' matter.
-        assert_eq!(support("narrow"), Support::Experimental);
+        assert_eq!(support("narrow"), Support::Supported);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

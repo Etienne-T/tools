@@ -52,7 +52,6 @@ pub enum Sequence {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Support {
     Supported,
-    Experimental,
     Unsupported,
 }
 

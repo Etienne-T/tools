@@ -18,8 +18,6 @@ app is gone after the next restart.
 3. Unlock the device: Resize APFS appears on the Home Screen within a
    minute.
 
-Back up the device first.
-
 ## The access route
 
 An **access route** is the way an app of ours gets to run inside iPadOS

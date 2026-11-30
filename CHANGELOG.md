@@ -9,6 +9,11 @@ and fails if it is missing or empty.
 
 ## [Unreleased]
 
+### Installer and launcher
+
+- Every device Orchard builds for shows as supported; the amber
+  "experimental" badge is gone.
+
 ## [0.3.3] - 2026-11-30
 
 ### Installer and launcher
