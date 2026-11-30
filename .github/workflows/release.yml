@@ -69,7 +69,10 @@ jobs:
     name: Build and test macOS
     needs: companion
     if: ${{ !cancelled() && needs.companion.result != 'failure' }}
-    runs-on: macos-15
+    # Releases build on an Intel Mac: GitHub is short of arm64 Mac runners and
+    # drops a job that gets none within 15 minutes. Both halves are built for
+    # an explicit target, so the result is the same on either kind of Mac.
+    runs-on: ${{ github.event_name == 'pull_request' && 'macos-15' || 'macos-15-intel' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -85,7 +88,7 @@ jobs:
       - name: Install the Rust toolchain
         run: |
           rustup toolchain install 1.98.0 --profile minimal
-          rustup target add x86_64-apple-darwin --toolchain 1.98.0
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin --toolchain 1.98.0
 
       - uses: Swatinem/rust-cache@f13886b937689c021905a6b90929199931d60db1 # v2.8.1
         with:
@@ -123,7 +126,7 @@ jobs:
           ORCHARD_BUILD: ${{ github.sha }}
           MACOSX_DEPLOYMENT_TARGET: '11.0'
         run: |
-          cargo build --release -p orchard-installer-app
+          cargo build --release -p orchard-installer-app --target aarch64-apple-darwin
           cargo build --release -p orchard-installer-app --target x86_64-apple-darwin
 
       # The command line, as a person first meets it: installed by install.sh,
@@ -136,10 +139,10 @@ jobs:
           ORCHARD_BUILD: ${{ github.sha }}
           MACOSX_DEPLOYMENT_TARGET: '11.0'
         run: |
-          cargo build --release -p orchard-cli
+          cargo build --release -p orchard-cli --target aarch64-apple-darwin
           cargo build --release -p orchard-cli --target x86_64-apple-darwin
           mkdir -p out/generic
-          lipo -create -output out/generic/orchard-macos target/release/orchard target/x86_64-apple-darwin/release/orchard
+          lipo -create -output out/generic/orchard-macos target/aarch64-apple-darwin/release/orchard target/x86_64-apple-darwin/release/orchard
           codesign --force --sign - out/generic/orchard-macos
           codesign --verify --strict out/generic/orchard-macos
           packaging/smoke-cli.sh out/generic/orchard-macos

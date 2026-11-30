@@ -12,15 +12,15 @@ cd "$(dirname "$0")/.."
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 out=out/generic stage=out/generic/stage-macos
 for bin in orchard-installer orchard-launcher; do
-  for dir in target/release target/x86_64-apple-darwin/release; do
-    [[ -x $dir/$bin ]] || { echo "build first: cargo build --release -p orchard-installer-app [--target x86_64-apple-darwin]" >&2; exit 1; }
+  for dir in target/aarch64-apple-darwin/release target/x86_64-apple-darwin/release; do
+    [[ -x $dir/$bin ]] || { echo "build first: cargo build --release -p orchard-installer-app --target aarch64-apple-darwin, then --target x86_64-apple-darwin" >&2; exit 1; }
   done
 done
 rm -rf "$stage" && mkdir -p "$stage" "$out"
 bundle() {  # bundle name, executable, bundle id, zip
   local app="$stage/$1.app/Contents"
   mkdir -p "$app/MacOS" "$app/Resources"
-  lipo -create "target/release/$2" "target/x86_64-apple-darwin/release/$2" -output "$app/MacOS/$2"
+  lipo -create "target/aarch64-apple-darwin/release/$2" "target/x86_64-apple-darwin/release/$2" -output "$app/MacOS/$2"
   cp packaging/icons/Orchard.icns "$app/Resources/Orchard.icns"
   cat > "$app/Info.plist" <<PL
 <?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
