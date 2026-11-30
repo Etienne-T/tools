@@ -9,6 +9,12 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 ## [Unreleased]
 
+### Installer and launcher
+
+- The iPad Pros from 2018 on, and the iPad Air 4, iPad mini 6, iPad 10 and
+  later, are drawn without a Home button and shown the volume-button
+  sequence for DFU mode, as they have no Home button.
+
 ## [0.3.6] - 2026-12-01
 
 ### Installer and launcher
