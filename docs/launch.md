@@ -35,4 +35,33 @@ usual DFU steps without one.
 
 Any Ctrl-C ends the run (exit status 8).
 
+## From a disk file
+
+```sh
+orchard launch --disk [FILE]
+```
+
+starts a system that was installed into a disk file on this computer
+(`orchard install NAME --disk`, [install.md](install.md#into-a-disk-file))
+and serves the file to the device until the system shuts down. The device
+must be in DFU mode; `--wait SECONDS` waits for it.
+
+- Without `FILE` it is the disks folder's disk file made with this device
+  (the ECID its boot partition records). None, or several, are listed with
+  what to pass instead.
+- A file made with another device of the same model starts only after a
+  question in a terminal: what the system read from that device (its
+  calibration, addresses) may not fit this one.
+- The entry comes from the file's own boot partition: loader.conf's default,
+  or `--entry ID`. `--disk FILE --list` lists them without a device.
+- The entry's kernel and device tree start through m1n1 by the board's
+  route, its initrd (orchard's) with a hook behind it that attaches the file
+  over USB before the root is looked for. Serial and USB network come up as
+  on every start.
+- The run keeps serving the file until the system shuts down, which it tells
+  the computer, and then ends. A dropped cable only pauses the system: plug
+  it back in, at any port, and it carries on. The first Ctrl-C only warns;
+  a second one stops serving, like pulling the power.
+- The 32-bit boards aren't covered yet.
+
 Events and exit statuses: [reference.md](reference.md#install-and-launch).

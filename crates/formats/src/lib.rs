@@ -14,6 +14,7 @@ pub mod crypto;
 pub mod decmpfs;
 pub mod der;
 pub mod fat32;
+pub mod fat32_read;
 pub mod fdt;
 pub mod gpt;
 pub mod hfs;

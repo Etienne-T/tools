@@ -3,6 +3,7 @@ pub mod build;
 pub mod cache;
 pub mod data;
 pub mod devices;
+pub mod disk_launch;
 pub mod dfu;
 pub mod fw;
 pub mod host;

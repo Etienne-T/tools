@@ -21,6 +21,16 @@ and fails if it is missing or empty.
 - `orchard resize --checkra1n` no longer stops with "usbmuxd is not running"
   on Linux systems that stop usbmuxd while no device runs iOS (Fedora does):
   the wait for iOS goes on until usbmuxd is back.
+- `orchard install --disk [FILE]` installs into a disk file on this computer
+  instead of the device's storage, which stays as it is: by default
+  `<distribution>-<board>.img` in Orchard's disks folder. A file of that name
+  already there is never overwritten without asking (another one beside it,
+  or replace it); `--another` and `--replace` answer without a terminal.
+- `orchard launch --disk [FILE]` starts a system installed into a disk file,
+  with the device in DFU mode, and serves the file until the system shuts
+  down. Without `FILE` it takes the disk file made with this device. A
+  dropped or replugged cable only pauses the system, and the computer stays
+  awake while it serves. `--disk FILE --list` lists the file's systems.
 - `orchard launch` and `orchard run` wait for a device whose boot ROM a board
   enters (usbliter8, such as the iPhone XR) to come in pwned DFU mode, as
   `orchard install` does, instead of stopping at once: up to 10 minutes

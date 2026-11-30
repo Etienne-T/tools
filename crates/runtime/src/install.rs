@@ -12,7 +12,9 @@ use orchard_flow::{Account, Device, Event, Layout, Partition};
 use orchard_usb::install::{self as proto, Failure, Phase, Session};
 use serde_json::{json, Value};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 
 /// A wall-clock stamp for timing lines (HH:MM:SS.mmm, UTC), so the
 /// installer's and the app's lines line up.
@@ -49,7 +51,7 @@ pub enum Job {
 /// Starts the worker; jobs go in, flow events come out.
 pub fn spawn(executor: Executor, events: Sender<Event>) -> Sender<Job> {
     let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || Worker { executor, events, usb: None, session: None, device: None, gpt: None, protocol_retried: false, silence_retried: false, current: None }.run(rx));
+    std::thread::spawn(move || Worker { executor, events, usb: None, session: None, device: None, gpt: None, protocol_retried: false, silence_retried: false, current: None, disk: None }.run(rx));
     tx
 }
 
@@ -68,6 +70,8 @@ struct Worker {
     /// The plan or start job running, to run again on a fresh session that
     /// finds nothing written yet (the old one broke before the plan landed).
     current: Option<Interrupted>,
+    /// The disk file being served, and what stops serving it (`--disk`).
+    disk: Option<(std::path::PathBuf, Arc<AtomicBool>)>,
 }
 
 #[derive(Clone)]
@@ -254,8 +258,11 @@ impl Worker {
 
     /// A session on the install system that `usb` is, checked to be `device`'s.
     fn connect(&mut self, usb: &orchard_usb::Device, device: Device) -> std::result::Result<orchard_usb::install::Info, Fail> {
+        // The disk file first: the install system looks at its disk once the session asks.
+        self.attach_disk(usb, &device)?;
         let mut session = Session::open(usb)?;
         let events = self.events.clone();
+        let disk_stop = self.disk.as_ref().map(|(_, stop)| stop.clone());
         session.on_event(move |e| {
             let event = match e {
                 proto::Event::Stream { written, bytes } if *bytes > 0 => {
@@ -267,6 +274,10 @@ impl Worker {
                 }
                 proto::Event::Done(_) => {
                     eprintln!("{} timing: done", stamp());
+                    // The install system unmounted the disk before it said so: all of it is in the file.
+                    if let Some(stop) = &disk_stop {
+                        stop.store(true, Ordering::SeqCst);
+                    }
                     Event::InstallFinished { ok: true }
                 }
                 proto::Event::Failed(f) => Event::InstallRefused(f.message.clone()),
@@ -282,6 +293,45 @@ impl Worker {
         self.session = Some(session);
         self.device = Some(device);
         Ok(info)
+    }
+
+    /// An install into a disk file: names it (asking when the name is taken),
+    /// makes it when new, and serves it to the install system, which attaches
+    /// it as its disk. Once per install: a fresh session keeps the file.
+    fn attach_disk(&mut self, usb: &orchard_usb::Device, device: &Device) -> std::result::Result<(), Fail> {
+        let Some(choice) = self.executor.disk_file().cloned() else { return Ok(()) };
+        if self.disk.is_some() {
+            return Ok(());
+        }
+        let release = self.executor.release_for(&device.board)?;
+        let mut path = choice.file.clone().unwrap_or_else(|| crate::disk_file::default_path(&release.name, &device.board));
+        let mut fresh = !path.exists();
+        if !fresh {
+            let answer = match choice.clash {
+                crate::disk_file::Clash::Ask => {
+                    self.send(Event::DiskExists(path.display().to_string()));
+                    let answers = choice.answers.as_ref().ok_or_else(|| Error::new(Code::InvalidInput, "no one to ask whether to replace the disk file"))?;
+                    answers.lock().unwrap().recv().map_err(|_| Error::new(Code::InvalidInput, format!("{} exists, and nothing said whether to replace it", path.display())))?
+                }
+                clash => clash,
+            };
+            match answer {
+                crate::disk_file::Clash::Another => {
+                    path = crate::disk_file::another(&path);
+                    fresh = true;
+                }
+                _ => fresh = true,
+            }
+        }
+        if fresh {
+            crate::disk_file::create(&path, crate::disk_file::size()).map_err(|e| Error::new(Code::Io, format!("{}: {e}", path.display())))?;
+        }
+        eprintln!("install: into the disk file {}", path.display());
+        self.send(Event::DiskFile(path.display().to_string()));
+        let stop = Arc::new(AtomicBool::new(false));
+        crate::disk_file::serve(usb.clone(), path.clone(), stop.clone());
+        self.disk = Some((path, stop));
+        Ok(())
     }
 
     /// Tells the flow where the install stands, by the device's phase (past
@@ -371,6 +421,10 @@ impl Worker {
                     crate::ssh_keys::installed(self.executor.cache(), user, unit.as_deref())?;
                 }
             }
+        }
+        // A disk file says which device and system it was made for (its boot partition, orchard/disk.json).
+        if self.disk.is_some() {
+            plan["disk_file"] = json!({"ecid": device.id.0, "board": device.board, "distribution": release.name});
         }
         // This computer's time zone (the install tools link /etc/localtime to it).
         if let Some(zone) = crate::timezone::here() {

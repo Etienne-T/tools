@@ -52,6 +52,10 @@ pub struct BootFiles {
 #[derive(Debug, Clone, Copy)]
 pub struct Device {
     pub ecid: u64,
+    /// The install goes into a disk file on this computer: the add-on
+    /// carries `orchard-disk-usb` and `install/disk`, which tell the install
+    /// system to attach that disk over USB and install onto it.
+    pub disk_file: bool,
 }
 
 fn gunzip(gz: &[u8], what: &str) -> Result<Vec<u8>> {
@@ -116,6 +120,12 @@ pub fn add_on(install_tools: &[u8], device: &Device) -> Result<Vec<u8>> {
         })?;
         paths.push((format!("install/{name}"), mode, data));
     }
+    if device.disk_file {
+        let data = find("orchard-disk-usb").ok_or_else(|| {
+            Error::new(Code::NotFound, "install-tools.tar.gz lacks orchard-disk-usb (the device side of an install into a disk file)")
+        })?;
+        paths.push(("install/orchard-disk-usb".into(), 0o755, data));
+    }
     let ecid = format!("{:x}\n", device.ecid);
     // Dropbear looks root up: every Orchard boot keeps SSH and serial for
     // debugging, the install system too (no keys from here; it starts in the
@@ -128,7 +138,32 @@ pub fn add_on(install_tools: &[u8], device: &Device) -> Result<Vec<u8>> {
     ];
     nodes.extend(paths.iter().map(|(p, mode, data)| Node::File { path: p, mode: *mode, data }));
     nodes.push(Node::File { path: "install/ecid", mode: 0o644, data: ecid.as_bytes() });
+    if device.disk_file {
+        nodes.push(Node::File { path: "install/disk", mode: 0o644, data: b"usb\n" });
+    }
     Ok(cpio::write_nodes(&nodes)?)
+}
+
+/// The add-on that starts a system from a disk file on the computer
+/// (`launch --disk`), appended to the entry's own initrd (orchard's stage
+/// 1): its hook `disk/run` (install-tools' `disk-root`), `orchard-disk-usb`
+/// and the device's ECID, by which the computer finds the device again.
+pub fn disk_add_on(install_tools: &[u8], ecid: u64) -> Result<Vec<u8>> {
+    let tar = gunzip(install_tools, "install-tools.tar.gz")?;
+    let archive = tar::read(&tar).context("install-tools.tar.gz")?;
+    let find = |name: &str| {
+        archive.files.iter().find(|f| f.path.trim_start_matches("./") == name).map(|f| f.data).ok_or_else(|| {
+            Error::new(Code::NotFound, format!("orchard's install-tools.tar.gz lacks {name}: starting from a disk file needs a newer orchard release"))
+        })
+    };
+    let (hook, program) = (find("disk-root")?, find("orchard-disk-usb")?);
+    let ecid = format!("{ecid:x}\n");
+    Ok(cpio::write_nodes(&[
+        Node::Directory { path: "disk", mode: 0o755 },
+        Node::File { path: "disk/run", mode: 0o644, data: hook },
+        Node::File { path: "disk/orchard-disk-usb", mode: 0o755, data: program },
+        Node::File { path: "disk/ecid", mode: 0o644, data: ecid.as_bytes() },
+    ])?)
 }
 
 /// The device's peripheral firmware as the install takes it (orchard's
@@ -221,7 +256,7 @@ mod tests {
     }
 
     fn device() -> Device {
-        Device { ecid: 0x0011_2233_4455_6677 }
+        Device { ecid: 0x0011_2233_4455_6677, disk_file: false }
     }
 
     #[test]
@@ -259,6 +294,29 @@ mod tests {
             assert!(!text.contains(name), "no keys from the host: {name}");
         }
         assert!(text.contains("11223344556677\n"), "the ECID without leading zeros, as the hook reads it");
+        assert!(!text.contains("install/disk"), "the device's own storage unless asked");
+    }
+
+    #[test]
+    fn an_install_into_a_disk_file_carries_the_disk_program_and_says_so() {
+        let disk = Device { disk_file: true, ..device() };
+        let err = add_on(&tools(true), &disk).unwrap_err().to_string();
+        assert!(err.contains("orchard-disk-usb"), "{err}");
+        let names = ["run", "udhcpd.conf", "orchard-write", "dropbear", "resize2fs", "tune2fs", "orchard-install-usb", "install_device.py", "boot-entries", "orchard-disk-usb"];
+        let files: Vec<(&str, &[u8])> = names.iter().map(|n| (*n, &b"X"[..])).collect();
+        let text = String::from_utf8_lossy(&add_on(&targz(&files), &disk).unwrap()).into_owned();
+        assert!(text.contains("install/orchard-disk-usb") && text.contains("install/disk"), "{text}");
+    }
+
+    #[test]
+    fn the_disk_add_on_carries_the_hook_the_program_and_the_ecid() {
+        let files: Vec<(&str, &[u8])> = vec![("disk-root", b"# hook\n"), ("orchard-disk-usb", b"P")];
+        let text = String::from_utf8_lossy(&disk_add_on(&targz(&files), 0x0011_2233_4455_6677).unwrap()).into_owned();
+        for name in ["disk/run", "disk/orchard-disk-usb", "disk/ecid", "11223344556677\n"] {
+            assert!(text.contains(name), "{name}");
+        }
+        let err = disk_add_on(&tools(true), 1).unwrap_err().to_string();
+        assert!(err.contains("disk-root") && err.contains("newer orchard"), "{err}");
     }
 
     #[test]

@@ -32,3 +32,6 @@ sha2 = { workspace = true, features = ["asm"] }
 
 [build-dependencies]
 orchard-formats.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

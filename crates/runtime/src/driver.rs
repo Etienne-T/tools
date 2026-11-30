@@ -40,6 +40,8 @@ pub struct Options {
     /// A platform whose layer is a file on this computer, installed in
     /// place of the release's own (a kernel built here).
     pub platform: Option<orchard_boards::release::Platform>,
+    /// Install into this disk file instead of the device's storage (`--disk`).
+    pub disk_file: Option<crate::disk_file::DiskFile>,
     /// The boot route to take (`--boot`); None: ORCHARD_BOOT, else the
     /// first in the board data that fits the device.
     pub boot: Option<String>,
@@ -66,6 +68,7 @@ impl Options {
             boot: None,
             m1n1: None,
             platform: None,
+            disk_file: None,
             only: None,
             fetch: true,
             live: false,
@@ -101,6 +104,9 @@ impl Options {
         }
         if let Some(platform) = &self.platform {
             executor = executor.with_platform_layer(platform.clone());
+        }
+        if let Some(disk) = &self.disk_file {
+            executor = executor.with_disk_file(disk.clone());
         }
         Ok(executor)
     }

@@ -10,6 +10,7 @@ pub mod busy;
 pub mod chain;
 pub mod companion;
 pub mod demo;
+pub mod disk_file;
 pub mod driver;
 pub mod exec;
 pub mod flags;

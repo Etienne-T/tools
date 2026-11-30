@@ -392,6 +392,11 @@ pub enum Event {
     /// Whether a device running iPadOS is on USB but doesn't answer (it
     /// can't be identified, so it isn't shown as found).
     Unresponsive(bool),
+    /// An install into a disk file: a file of the name is there already.
+    /// The runtime waits for the answer (replace it or make another).
+    DiskExists(String),
+    /// An install into a disk file goes into this file.
+    DiskFile(String),
     /// palera1n sits after checkm8: the device needs its cable plugged in
     /// again at the device (palera1n's "Checkmate?" without the device back).
     BootStalled,
@@ -533,6 +538,11 @@ pub struct Flow {
     pub booting: bool,
     /// A device running iPadOS is connected but doesn't answer (1.1's hint).
     pub unresponsive: bool,
+    /// An install into a disk file: the file of its name that is there
+    /// already, until the answer is in.
+    pub disk_exists: Option<String>,
+    /// An install into a disk file: the file it goes into.
+    pub disk_file: Option<String>,
     /// The split erases partitions: its confirmation dialog is open.
     pub confirming_split: bool,
     /// The launcher's chosen entry was handed to m1n1 and is starting.
@@ -673,7 +683,7 @@ impl Flow {
     }
 
     pub fn new() -> Flow {
-        Flow { ask_entry: false, state: State::start(), assets: Assets::default(), write_waiting: false, start_waiting: None, boot_waiting: None, companion: false, split_problem: None, install_problem: None, resuming: false, boot_stalled: false, booting: false, unresponsive: false, confirming_split: false, entry_started: false, start_attempt: 0, start_problem: None, start_log: Vec::new(), others: Vec::new(), held: Vec::new(), options: Options::default(), at: None, welcome: false, enter_problem: None }
+        Flow { ask_entry: false, state: State::start(), assets: Assets::default(), write_waiting: false, start_waiting: None, boot_waiting: None, companion: false, split_problem: None, install_problem: None, resuming: false, boot_stalled: false, booting: false, unresponsive: false, disk_exists: None, disk_file: None, confirming_split: false, entry_started: false, start_attempt: 0, start_problem: None, start_log: Vec::new(), others: Vec::new(), held: Vec::new(), options: Options::default(), at: None, welcome: false, enter_problem: None }
     }
 
     /// The asset the current step waits for, for "Getting your iPad ready…".
@@ -961,6 +971,15 @@ fn step_inner(app: App, mut flow: Flow, event: Event) -> (Flow, Vec<Effect>) {
         Event::SplitRefused(reason) => {
             flow.split_problem = Some(reason);
             return step(app, flow, Event::SplitFinished { ok: false });
+        }
+        Event::DiskExists(path) => {
+            flow.disk_exists = Some(path);
+            return (flow, out);
+        }
+        Event::DiskFile(path) => {
+            flow.disk_exists = None;
+            flow.disk_file = Some(path);
+            return (flow, out);
         }
         Event::Unresponsive(on) => {
             flow.unresponsive = on;
