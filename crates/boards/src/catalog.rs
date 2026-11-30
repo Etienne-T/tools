@@ -191,6 +191,10 @@ pub struct Firmware {
     pub inputs: BTreeMap<String, Input>,
     /// Sourced public defaults, keyed by exact archive member.
     pub keys: BTreeMap<String, PublicKey>,
+    /// Inputs that iBoot loads as firmware before it starts the kernel (the
+    /// BuildManifest's `IsLoadedByiBoot`), by input name, in the order they
+    /// are sent.
+    pub loaded_by_iboot: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, Deserialize)]
@@ -621,6 +625,8 @@ struct FirmwareFile {
     inputs: BTreeMap<String, InputFile>,
     #[serde(default)]
     keys: BTreeMap<String, PublicKey>,
+    #[serde(default)]
+    loaded_by_iboot: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -650,6 +656,9 @@ struct PlainFirmware {
     /// Public keys by archive member, where the firmware's are published.
     #[serde(default)]
     keys: BTreeMap<String, PublicKey>,
+    /// Inputs iBoot loads as firmware, by input name.
+    #[serde(default)]
+    loaded_by_iboot: Vec<String>,
 }
 
 fn plain_boot_data(text: &str) -> Result<BootData> {
@@ -658,7 +667,7 @@ fn plain_boot_data(text: &str) -> Result<BootData> {
     let mut firmware = BTreeMap::new();
     for f in file.firmware {
         let inputs = f.inputs.into_iter().map(convert_input).collect::<Result<_>>()?;
-        firmware.insert(f.ipsw.build.clone(), Firmware { ipsw: f.ipsw, inputs, keys: f.keys });
+        firmware.insert(f.ipsw.build.clone(), Firmware { ipsw: f.ipsw, inputs, keys: f.keys, loaded_by_iboot: f.loaded_by_iboot });
     }
     // `recovery-autogo` holds the addresses of the 32-bit autogo iBEC: the
     // `iboot-autogo` chain, iBoot32Patcher on both stages and the autogo
@@ -719,6 +728,7 @@ fn boot_data(text: &str) -> Result<BootData> {
                     },
                     inputs,
                     keys: f.keys,
+                    loaded_by_iboot: f.loaded_by_iboot,
                 },
             ))
         })
@@ -1255,5 +1265,21 @@ mod tests {
         assert!(data.chains.is_empty());
         assert_eq!(data.firmware["1A1"].ipsw.version, "1.0");
         assert!(data.firmware["1A1"].inputs.contains_key("iBSS"));
+        assert!(data.firmware["1A1"].loaded_by_iboot.is_empty());
+    }
+
+    /// The inputs iBoot loads as firmware, in the order the file lists them.
+    #[test]
+    fn reads_what_iboot_loads_as_firmware() {
+        let (root, catalog) = sample();
+        fs::write(
+            root.path().join("devices/x1/boot.json"),
+            r#"{"schema":1,"device":"Test1,1","firmware":[{"ipsw":{"version":"1.0","build":"1A1","url":"https://e/x.ipsw","bytes":1,"sha256":"00"},
+               "selected_by":"x","inputs":{"iBSS":{"ipsw":{"zip":"a"},"sha256":"11"},"SIO":{"ipsw":{"zip":"b"},"sha256":"22"},"Other":{"ipsw":{"zip":"c"},"sha256":"33"}},
+               "loaded_by_iboot":["SIO","Other"]}],"methods":{}}"#,
+        )
+        .unwrap();
+        let data = catalog.board("x1").unwrap().boot_data().unwrap();
+        assert_eq!(data.firmware["1A1"].loaded_by_iboot, ["SIO", "Other"]);
     }
 }

@@ -19,6 +19,21 @@ pub fn payload(bytes: &[u8]) -> Result<&[u8]> {
     }
 }
 
+/// The container's four-letter type, such as `ibss` or `siof`: the tag
+/// iBoot checks an image against.
+pub fn kind(bytes: &[u8]) -> Result<[u8; 4]> {
+    payload(bytes)?;
+    let outer = der::read(bytes)?;
+    let fields = der::items(outer.body)?;
+    match &fields[1] {
+        field if field.tag == IA5_STRING => field
+            .body
+            .try_into()
+            .map_err(|_| Error("IM4P type is not four letters")),
+        _ => Err(Error("IM4P type is not a string")),
+    }
+}
+
 /// The unique production AES-256 keybag of a complete, typed IM4P.
 /// The caller authenticates the container before using this request on USB.
 pub fn keybag(bytes: &[u8], kind: &[u8; 4]) -> Result<[u8; 48]> {
@@ -130,5 +145,20 @@ mod tests {
         body.extend(write(OCTET_STRING, b"payload"));
         assert_eq!(payload(&write(SEQUENCE, &body)).unwrap(), b"payload");
         assert!(payload(&write(SEQUENCE, &write(IA5_STRING, b"IMG4"))).is_err());
+    }
+
+    #[test]
+    fn reads_the_type() {
+        let image = |kind: &[u8]| {
+            let mut body = write(IA5_STRING, b"IM4P");
+            body.extend(write(IA5_STRING, kind));
+            body.extend(write(IA5_STRING, b"1.0.0"));
+            body.extend(write(OCTET_STRING, b"payload"));
+            write(SEQUENCE, &body)
+        };
+        assert_eq!(&kind(&image(b"siof")).unwrap(), b"siof");
+        assert!(kind(&image(b"sio")).is_err());
+        assert!(kind(&image(b"siofw")).is_err());
+        assert!(kind(b"not der").is_err());
     }
 }

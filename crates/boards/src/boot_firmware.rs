@@ -141,6 +141,9 @@ pub struct Plan {
     recipe: Recipe,
     flow: Flow,
     stages: Vec<Stage>,
+    /// The inputs iBoot loads as firmware, by input name, in the order they
+    /// are sent: each is built into `firmware-NAME.img4`.
+    loaded_by_iboot: Vec<String>,
     /// SHA-256 of a built image by file name, where one has been measured.
     outputs: BTreeMap<String, String>,
     public_keys: BTreeMap<String, crate::catalog::PublicKey>,
@@ -244,7 +247,7 @@ impl Prepared {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Flow {
     /// 64-bit IMG4: each stage wrapped with the manifest, plus DeviceTree,
-    /// trust cache and the manifest itself.
+    /// trust cache, the firmware iBoot loads and the manifest itself.
     Img4,
     /// 32-bit IMG3: a raw patched iBSS and a plain (and encrypted) iBEC.
     Img3,
@@ -359,11 +362,27 @@ impl Plan {
         if flow == Flow::Img4 {
             member(&firmware, "DeviceTree")?;
         }
+        let loaded_by_iboot = data.firmware[&recipe.firmware].loaded_by_iboot.clone();
+        for (i, name) in loaded_by_iboot.iter().enumerate() {
+            loaded_input(&firmware, &chip_stages, name)?;
+            if loaded_by_iboot[..i].contains(name) {
+                return Err(
+                    Error::new(Code::Format, "iBoot loads the same firmware twice").context(name),
+                );
+            }
+        }
+        if flow == Flow::Img3 && !loaded_by_iboot.is_empty() {
+            return Err(Error::new(
+                Code::Unsupported,
+                format!("the {chain} chain is IMG3, whose iBoot is given no firmware to load"),
+            ));
+        }
         Ok(Self {
             chain: chain.to_owned(),
             recipe: firmware,
             flow,
             stages,
+            loaded_by_iboot,
             outputs: recipe.outputs.clone(),
             public_keys: data.firmware[&recipe.firmware].keys.clone(),
         })
@@ -442,6 +461,7 @@ impl Plan {
         let mut names: Vec<_> = self.stages.iter().map(|s| s.name.as_str()).collect();
         if self.flow == Flow::Img4 {
             names.push("DeviceTree");
+            names.extend(self.loaded_by_iboot.iter().map(String::as_str));
         }
         for name in names {
             let bytes = source.get(name, MAX_IMAGE)?.bytes;
@@ -469,10 +489,12 @@ impl Plan {
                             (Flow::Img3, "iBEC") => img3::Image::parse(&bytes)?.keybag(b"cebi")?,
                             (Flow::Img4, name) => orchard_formats::im4p::keybag(
                                 &bytes,
-                                match name {
-                                    "iBSS" => b"ibss",
-                                    "iBEC" => b"ibec",
-                                    _ => b"dtre",
+                                &match name {
+                                    "iBSS" => *b"ibss",
+                                    "iBEC" => *b"ibec",
+                                    "DeviceTree" => *b"dtre",
+                                    // Firmware iBoot loads: its own type.
+                                    _ => orchard_formats::im4p::kind(&bytes).context(name)?,
                                 },
                             )?,
                             _ => unreachable!(),
@@ -495,8 +517,8 @@ impl Plan {
     /// under: the build code's number, the firmware and the place of each
     /// input in it,
     /// each stage's patch steps with the bundled patcher they run, and what
-    /// the image format adds (the manifest and trust cache, or the boot
-    /// arguments).
+    /// the image format adds (the manifest, trust cache and the firmware
+    /// iBoot loads, or the boot arguments).
     fn made_from(&self, manifest: Option<&[u8]>) -> String {
         let mut lines = vec![
             format!("boot firmware, build code {BUILD}"),
@@ -523,6 +545,9 @@ impl Plan {
                 lines.push(format!("device tree, {}", input("DeviceTree")));
                 lines.push(format!("manifest {}", store::sha256(manifest)));
                 lines.push(format!("trust cache {}", store::sha256(TRUST_CACHE)));
+                for name in &self.loaded_by_iboot {
+                    lines.push(format!("loaded by iBoot {name}, {}", input(name)));
+                }
             }
             None => lines.push(format!("boot arguments {BOOTARGS}")),
         }
@@ -571,6 +596,13 @@ impl Plan {
             "trustcache.img4".into(),
             img4::wrap(b"rtsc", TRUST_CACHE, manifest)?,
         ));
+        // Firmware iBoot loads, wrapped as the IPSW's own container is typed
+        // (`siof` for SmartIO's, Apple's SIO component).
+        for name in &self.loaded_by_iboot {
+            let kind = orchard_formats::im4p::kind(&inputs[name]).context(name)?;
+            let payload = self.decode_im4p(inputs, keys, name)?;
+            files.push((loaded_file(name), img4::wrap(&kind, &payload, manifest)?));
+        }
         files.push(("im4m.der".into(), manifest.to_vec()));
         Ok(files)
     }
@@ -785,6 +817,34 @@ fn bytes_patch(
     }
     out[offset..end].copy_from_slice(&replacement);
     Ok(out)
+}
+
+/// The built file of an input iBoot loads as firmware.
+pub fn loaded_file(name: &str) -> String {
+    format!("{LOADED_PREFIX}{name}.img4")
+}
+
+/// The input an iBoot-loaded firmware file was built from, by its file name.
+pub fn loaded_name(file: &str) -> Option<&str> {
+    file.strip_prefix(LOADED_PREFIX)?.strip_suffix(".img4")
+}
+
+const LOADED_PREFIX: &str = "firmware-";
+
+/// Checks an input iBoot loads as firmware: an archive member, not one of the
+/// boot images, with a name that makes a plain file name.
+fn loaded_input(recipe: &Recipe, stages: &[String], name: &str) -> Result<()> {
+    let plain = !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if !plain || stages.iter().any(|s| s == name) || name == "DeviceTree" {
+        return Err(
+            Error::new(Code::Format, "not an input iBoot can load as firmware").context(name),
+        );
+    }
+    member(recipe, name)?;
+    Ok(())
 }
 
 fn member<'a>(recipe: &'a Recipe, name: &str) -> Result<&'a str> {
@@ -1122,6 +1182,124 @@ mod tests {
             plan.build(&board, &store, &boot, &out).unwrap();
             assert_eq!(fs::read(out.join("ibss.raw")).unwrap(), *raw);
         }
+    }
+
+    /// The test board's firmware also offers SmartIO's (Apple's SIO
+    /// component), and lists `loaded` as what iBoot loads.
+    fn with_loaded(dir: &std::path::Path, loaded: &str) {
+        let json = dir.join("devices/x/boot.json");
+        let text = fs::read_to_string(&json).unwrap().replace(
+            r#""Firmware/DeviceTree"}}}"#,
+            &format!(
+                r#""Firmware/DeviceTree"}}}},"SIO":{{"ipsw":{{"zip":"Firmware/SmartIOFirmware_ASCv2.im4p"}}}}}},"loaded_by_iboot":{loaded}"#
+            ),
+        );
+        fs::write(&json, text).unwrap();
+    }
+
+    #[test]
+    fn firmware_iboot_loads_is_checked_when_planned() {
+        let (dir, catalog, board) = catalog(r#"["iBSS"]"#, "im4p");
+        let plain = Plan::new(&catalog, &board, Some("iboot")).unwrap();
+        assert!(plain.loaded_by_iboot.is_empty());
+        with_loaded(dir.path(), r#"["SIO"]"#);
+        let board = catalog.board("x").unwrap();
+        let plan = Plan::new(&catalog, &board, Some("iboot")).unwrap();
+        assert_eq!(plan.loaded_by_iboot, ["SIO"]);
+        // It is part of what the files are cached under, only where listed.
+        let key = plan.made_from(Some(b"m"));
+        let line = key.lines().find(|l| l.starts_with("loaded by iBoot SIO, ")).unwrap();
+        assert!(line.contains("Firmware/SmartIOFirmware_ASCv2.im4p"));
+        assert_ne!(key, plain.made_from(Some(b"m")));
+        assert!(!plain.made_from(Some(b"m")).contains("loaded by iBoot"));
+
+        for (loaded, message) in [
+            (r#"["Missing"]"#, "Missing: boot input needs an archive member"),
+            (r#"["iBSS"]"#, "iBSS: not an input iBoot can load as firmware"),
+            (r#"["DeviceTree"]"#, "DeviceTree: not an input iBoot can load as firmware"),
+            (r#"["SIO","SIO"]"#, "SIO: iBoot loads the same firmware twice"),
+        ] {
+            let (dir, data, _) = self::catalog(r#"["iBSS"]"#, "im4p");
+            with_loaded(dir.path(), loaded);
+            let e = Plan::new(&data, &data.board("x").unwrap(), Some("iboot")).map(|_| ()).unwrap_err();
+            assert_eq!((e.code, e.message.as_str()), (Code::Format, message), "{loaded}");
+        }
+        // The 32-bit iBoot is given no firmware.
+        let (dir, data, _) = self::catalog(r#"["iBSS", "iBEC"]"#, "img3");
+        with_loaded(dir.path(), r#"["SIO"]"#);
+        let e = Plan::new(&data, &data.board("x").unwrap(), Some("iboot-autogo")).map(|_| ()).unwrap_err();
+        assert_eq!(e.code, Code::Unsupported);
+    }
+
+    /// Every board of an orchard checkout (`ORCHARD_TEST_DATA`) that lists
+    /// firmware for iBoot to load plans its `iboot` chain with that list.
+    #[test]
+    fn every_board_of_an_orchard_checkout_plans_what_iboot_loads() {
+        let Ok(dir) = std::env::var("ORCHARD_TEST_DATA") else {
+            eprintln!("ORCHARD_TEST_DATA is not set; no orchard checkout to read");
+            return;
+        };
+        let catalog = Catalog::open(std::path::Path::new(&dir)).unwrap();
+        let mut planned = Vec::new();
+        for name in catalog.boards().unwrap() {
+            let board = catalog.board(&name).unwrap();
+            let Ok(data) = board.boot_data() else { continue };
+            for firmware in data.firmware.values().filter(|f| !f.loaded_by_iboot.is_empty()) {
+                let plan = Plan::new(&catalog, &board, Some("iboot")).unwrap_or_else(|e| panic!("{name}: {e}"));
+                assert_eq!(plan.loaded_by_iboot, firmware.loaded_by_iboot, "{name}");
+                planned.push(name.clone());
+            }
+        }
+        eprintln!("boards whose iBoot loads firmware: {planned:?}");
+    }
+
+    #[test]
+    fn firmware_iboot_loads_is_wrapped_with_its_own_type() {
+        use orchard_formats::der::{self, write, IA5_STRING, OCTET_STRING, SEQUENCE};
+        let (dir, catalog, _) = catalog(r#"["iBSS"]"#, "im4p");
+        with_loaded(dir.path(), r#"["SIO"]"#);
+        let board = catalog.board("x").unwrap();
+        let store = Store::open(Some(&dir.path().join("cache"))).unwrap();
+        let manifest = im4m(dir.path(), b"test");
+        let manifest_bytes = fs::read(&manifest).unwrap();
+        let mut plan = Plan::new(&catalog, &board, Some("iboot")).unwrap();
+        plan.stages[0].steps.clear();
+        // As the IPSW has it: an unencrypted, uncompressed `siof` container.
+        let smartio = write(
+            SEQUENCE,
+            &[
+                write(IA5_STRING, b"IM4P"),
+                write(IA5_STRING, b"siof"),
+                write(IA5_STRING, b"1.0.0"),
+                write(OCTET_STRING, b"coprocessor firmware"),
+            ]
+            .concat(),
+        );
+        for (name, input) in &plan.recipe.inputs {
+            let bytes = if name == "SIO" {
+                smartio.clone()
+            } else {
+                let wrapped = img4::wrap(b"ibss", b"payload", &manifest_bytes).unwrap();
+                der::items(der::read(&wrapped).unwrap().body).unwrap()[1].encoded.to_vec()
+            };
+            let key = CacheKey::Origin(format!("ipsw {}, {}", plan.recipe.ipsw.sha256, input.location));
+            store.put(&key, &bytes).unwrap();
+        }
+        let boot = Boot { im4m: Some(&manifest), ..Boot::default() };
+        let files = plan.images(&board, &store, &boot).unwrap();
+        let names: Vec<_> = files.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(
+            names,
+            ["ibss.img4", "ibss.raw", "devicetree.img4", "trustcache.img4", "firmware-SIO.img4", "im4m.der"]
+        );
+        assert_eq!(loaded_name(names[4]), Some("SIO"));
+        assert_eq!(loaded_name("trustcache.img4"), None);
+        let wrapped = &files[4].1;
+        assert_eq!(*wrapped, img4::wrap(b"siof", b"coprocessor firmware", &manifest_bytes).unwrap());
+        let fields = der::items(der::read(wrapped).unwrap().body).unwrap();
+        assert_eq!(&orchard_formats::im4p::kind(fields[1].encoded).unwrap(), b"siof");
+        // Built once, then from the cache.
+        assert_eq!(plan.images(&board, &store, &boot).unwrap(), files);
     }
 
     #[test]
