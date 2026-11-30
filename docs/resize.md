@@ -18,7 +18,8 @@ app is gone after the next restart.
 3. Unlock the device: Resize APFS appears on the Home Screen within a
    minute.
 
-Back up the device first.
+As with any change to a device's storage, back up anything on it you want
+to keep.
 
 ## The access route
 

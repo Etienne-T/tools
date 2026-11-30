@@ -16,6 +16,10 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 - The installer's tips say plainly that Apple's USB-C to Lightning cable isn't
   supported: starting the device fails with it. Any other USB-C to Lightning
   cable works, and so does a USB-A to Lightning cable.
+### Installer and launcher
+
+- Every device Orchard builds for shows as supported; the amber
+  "experimental" badge is gone.
 
 ## [0.3.5] - 2026-12-01
 

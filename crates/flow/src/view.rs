@@ -136,7 +136,6 @@ pub fn view_with(app: App, options: &rules::Options, state: &State) -> (DeviceVi
         S::Connect => (DeviceView { visible: false, ..off(Model::IpadHome) }, ScreenKind::Connect),
         S::Several { .. } => (DeviceView { visible: false, ..off(Model::IpadHome) }, ScreenKind::Several),
         S::Unsupported { .. } => (DeviceView { glyph: G::Sad, ..off(m) }, ScreenKind::Unsupported),
-        // Experimental support is a badge, not a different drawing.
         S::Found { device, mode, confirm_skip, restart } => {
             if *confirm_skip {
                 return (lit(m, G::Check), ScreenKind::SkipConfirmation);
