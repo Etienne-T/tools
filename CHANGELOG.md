@@ -9,6 +9,8 @@ and fails if it is missing or empty.
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-01
+
 ### Installer and launcher
 
 - A split that shrank iPadOS but stopped before its partition was shrunk
