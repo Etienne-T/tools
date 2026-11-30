@@ -9,6 +9,12 @@ and fails if it is missing or empty.
 
 ## [Unreleased]
 
+### Installer and launcher
+
+- On Linux, the automatic USB port reset after checkm8 runs again. It never
+  found the port before, so a device that didn't come back by itself needed
+  a replug.
+
 ## [0.3.2] - 2026-11-30
 
 ### Command line

@@ -89,7 +89,14 @@ fn without_usb(listed: bool, kernel_version: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::without_usb;
+    use super::{sysfs_name, without_usb};
+
+    #[test]
+    fn a_location_is_the_sysfs_device_name() {
+        assert_eq!(sysfs_name("003", &[1]), "3-1");
+        assert_eq!(sysfs_name("001", &[2, 3]), "1-2.3");
+        assert_eq!(sysfs_name("12", &[4]), "12-4");
+    }
 
     #[test]
     fn a_system_without_usb_says_why() {
@@ -108,6 +115,15 @@ pub(crate) fn location(info: &nusb::DeviceInfo) -> String {
 
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn location(info: &nusb::DeviceInfo) -> String {
-    let chain: Vec<String> = info.port_chain().iter().map(u8::to_string).collect();
-    format!("{}-{}", info.bus_id(), chain.join("."))
+    sysfs_name(info.bus_id(), info.port_chain())
+}
+
+/// The device's name in `/sys/bus/usb/devices` (`3-1.2`): the bus number
+/// without the leading zeros nusb gives it (`003`), so the port's controls
+/// are found under it.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn sysfs_name(bus: &str, chain: &[u8]) -> String {
+    let bus = bus.parse::<u32>().map_or_else(|_| bus.to_owned(), |n| n.to_string());
+    let chain: Vec<String> = chain.iter().map(u8::to_string).collect();
+    format!("{bus}-{}", chain.join("."))
 }
