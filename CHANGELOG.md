@@ -11,6 +11,11 @@ and fails if it is missing or empty.
 
 ### Command line
 
+- The ibss route builds a patched iBSS for the A12X and A12Z iPad Pros
+  (2018 and 2020), from their last iOS 18 release, 18.6.2, as it does for
+  the A12 devices. The A12 patcher no longer needs iOS 18.7.10, which these
+  iPads never got.
+
 - `orchard run --pongo FILE` starts the device through that Pongo; before, it
   was used for the build only, and the start went through the released one.
 

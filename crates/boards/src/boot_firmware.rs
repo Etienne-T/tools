@@ -28,7 +28,7 @@ const MAX_MANIFEST: u64 = 1 << 20;
 /// The boot arguments iBoot32Patcher writes, as Project Cascadia's build
 /// scripts pass them.
 const BOOTARGS: &str = "cs_enforcement_disable=1 debug=0x14";
-/// The boot arguments the anchor patcher writes into an A12 iBSS. Project
+/// The boot arguments the anchor patcher writes into an A12 or A12X iBSS. Project
 /// Cascadia's `devices/a12/boot/prepare-device-bootset.py` also passes `-v`,
 /// which makes iBoot hand m1n1 a verbose boot (`video.display` 0). No other
 /// chip's route asks for that, so this one does not either.
@@ -53,7 +53,7 @@ const MANIFESTS: &[(&str, &str)] = &[
 ];
 /// Chips with no manifest of their own in that set: their patched iBSS takes
 /// any (`any_manifest`), so they are wrapped with another chip's.
-const BORROWED_MANIFESTS: &[(&str, &str)] = &[("0x8020", "0x8015")];
+const BORROWED_MANIFESTS: &[(&str, &str)] = &[("0x8020", "0x8015"), ("0x8027", "0x8015")];
 const MANIFEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The number of the build code, part of what a built set is cached under.
@@ -264,7 +264,7 @@ impl Plan {
         // The `iboot` chain needs no recipe: the open patcher of the chip's
         // image format on every stage the chip loads, from the board's
         // firmware.
-        // The A12's iBoot is beyond the open patcher: there the anchor
+        // The A12's and A12X's iBoot is beyond the open patcher: there the anchor
         // patcher, and with it any manifest, since no chip manifest of ours
         // is this chip's.
         let patcher = match (chip.patcher.as_str(), chip.image_format.as_str()) {
