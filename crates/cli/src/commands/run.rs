@@ -84,7 +84,8 @@ pub struct Args {
     #[command(flatten)]
     short: BootFlags,
     /// End once the start has gone out, without waiting for m1n1 or Linux
-    /// to show up on USB: for a system that never does
+    /// to show up on USB: for a system that never does. A device that has
+    /// to be in pwned DFU mode first and is not ends the run at once (status 5)
     #[arg(long)]
     no_wait: bool,
     /// Seconds to wait for the device in DFU mode
@@ -231,6 +232,19 @@ pub fn run(global: &Global, args: &Args) -> Result<Output> {
     // The one device in DFU mode, and the board its chip and board numbers name.
     // A session follows it from here on, at its port, with its lock.
     let found = find(global, Duration::from_secs(args.wait))?;
+    // Where a board enters the boot ROM, the person brings the device into
+    // pwned DFU mode; run waits for that, as install and launch do.
+    let found = match board_enters(&catalog, &found) {
+        true => {
+            let most = if args.no_wait { Duration::ZERO } else { orchard_runtime::flags::pwned_dfu_wait() };
+            match global.json {
+                true => println!("{}", serde_json::json!({"event": "needs", "action": "pwned-dfu"})),
+                false => say("Waiting for the device in pwned DFU mode"),
+            }
+            wait_pwned(&found, most, || orchard_usb::list().map_err(usb::error))?
+        }
+        false => found,
+    };
     let selector = Selector { ecid: found.identity.ecid.clone(), location: Some(found.location.clone()), mode: Some(Mode::Dfu) };
     let mut session = Session::start(Host, &selector, None)?;
     let original = session.device().clone();
@@ -689,6 +703,36 @@ pub(crate) fn find(global: &Global, wait: Duration) -> Result<Device> {
             [] if Instant::now() < until => std::thread::sleep(Duration::from_millis(250)),
             [] => return Err(Error::new(Code::NoDevice, "no device in DFU mode").hint("put the device in DFU mode; --wait SECONDS waits for it")),
             _ => return Err(Error::new(Code::Ambiguous, "several devices in DFU mode; select --ecid or --location")),
+        }
+    }
+}
+
+/// Whether `device`, in DFU mode, waits for a board to enter its boot ROM:
+/// its chip's is entered by one (`usbliter8`), and no exploit has marked it.
+fn board_enters(catalog: &Catalog, device: &Device) -> bool {
+    let entry = orchard_runtime::identify(catalog, device)
+        .and_then(|seen| catalog.board(&seen.device.board).ok())
+        .and_then(|board| catalog.chip(board.chip).ok())
+        .map(|chip| chip.entry.clone())
+        .unwrap_or_default();
+    !entry.is_empty() && device.identity.pwned.is_none()
+}
+
+/// `found` again, once it is in pwned DFU mode, waited for up to `most`
+/// in what `list` shows.
+fn wait_pwned(found: &Device, most: Duration, mut list: impl FnMut() -> Result<Vec<Device>>) -> Result<Device> {
+    let until = Instant::now() + most;
+    loop {
+        let pwned = list()?.into_iter().find(|device| {
+            device.mode == Mode::Dfu && device.identity.pwned.is_some() && hex(device.identity.ecid.as_deref()) == hex(found.identity.ecid.as_deref())
+        });
+        match pwned {
+            Some(device) => return Ok(device),
+            None if Instant::now() < until => std::thread::sleep(Duration::from_millis(250)),
+            None => {
+                return Err(Error::new(Code::NeedsInput, "the device is not in pwned DFU mode")
+                    .hint("put it in pwned DFU mode, then run this again; `orchard devices` shows it under Pwned, and ORCHARD_PWNED_DFU_SECONDS sets how long orchard waits"))
+            }
         }
     }
 }

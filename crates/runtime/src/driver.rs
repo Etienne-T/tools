@@ -77,7 +77,7 @@ impl Options {
             cache: std::env::var_os("ORCHARD_CACHE")
                 .map(PathBuf::from)
                 .or_else(|| orchard_cache::store::default_dir().ok())
-                .unwrap_or_else(|| std::env::temp_dir().join("orchard2")),
+                .unwrap_or_else(|| std::env::temp_dir().join("orchard")),
         }
     }
 

@@ -168,6 +168,15 @@ fn requires_the_whole_authenticator_flow_and_success_target() {
 }
 
 #[test]
+fn failure_path_registers_follow_the_build() {
+    let mut data = sample(0);
+    put(&mut data, 0x310, 0x5100_7af4);
+    assert_eq!(patch(&data, "-v").map(|p| p.len()), patch(&sample(0), "-v").map(|p| p.len()));
+    put(&mut data, 0x310, 0x5100_7f74);
+    assert!(patch(&data, "-v").is_err());
+}
+
+#[test]
 fn requires_one_complete_bootargs_call_with_an_isolated_format_string() {
     for offset in [0x500, 0x504, 0x508, 0x50c, 0x510] {
         let mut data = sample(0);

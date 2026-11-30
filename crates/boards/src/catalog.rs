@@ -54,7 +54,7 @@ pub struct Chip {
     #[serde(default)]
     pub page_size: u32,
     /// The iBoot patcher of the `ibss` route where it is not the open
-    /// patcher of the image format: `cascadia-anchor` on the A12.
+    /// patcher of the image format: `cascadia-anchor` on the A12 and A12X.
     #[serde(default)]
     pub patcher: String,
     /// What enters the chip's boot ROM where gaster cannot: `usbliter8`, a

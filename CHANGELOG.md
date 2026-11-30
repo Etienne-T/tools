@@ -11,6 +11,11 @@ and fails if it is missing or empty.
 
 ### Command line
 
+- The ibss route builds its patched iBSS for the A12 iPads (iPad 8, iPad
+  mini 5, iPad Air 3), where it failed before, and for the A12X and A12Z
+  iPad Pros (2018 and 2020). These iPads' last iOS 18 is 18.6.2, and the
+  A12 patcher used to need 18.7.10.
+
 - `orchard run --pongo FILE` starts the device through that Pongo; before, it
   was used for the build only, and the start went through the released one.
 - `orchard resize --checkra1n` no longer stops with "usbmuxd is not running"
@@ -26,6 +31,26 @@ and fails if it is missing or empty.
   down. Without `FILE` it takes the disk file made with this device. A
   dropped or replugged cable only pauses the system, and the computer stays
   awake while it serves. `--disk FILE --list` lists the file's systems.
+- `orchard launch` and `orchard run` wait for a device whose boot ROM a board
+  enters (usbliter8, such as the iPhone XR) to come in pwned DFU mode, as
+  `orchard install` does, instead of stopping at once: up to 10 minutes
+  (`ORCHARD_PWNED_DFU_SECONDS`), announced with `--json` as the `needs`
+  event `pwned-dfu`. If it doesn't come, or with `--no-wait` at once, they end
+  with status 5.
+- Orchard's cache, with its downloads, builds and run logs, is now in
+  `~/Library/Caches/orchard` (macOS) or `~/.cache/orchard` (Linux), matching
+  the command's name. The first run moves an existing `orchard2` cache there,
+  so nothing is downloaded or built again.
+- A file that is not what it should be (error code `format`) now ends
+  `orchard run` and the other commands with exit status 16 instead of 5.
+  Status 5 means the same everywhere: something is needed from you first.
+
+### Installer and launcher
+
+- The run log's first line names the commit the app was built from and the
+  computer (for example `orchard 0.3.2 (4f9a35f2c838), linux x86_64`), as
+  the command line's does, and the log says which palera1n release each
+  fetch brings.
 
 ## [0.3.1] - 2026-11-30
 

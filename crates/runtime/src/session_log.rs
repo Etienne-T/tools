@@ -8,9 +8,19 @@ use std::path::Path;
 /// Starts the run log and sends stderr into it and on to the terminal it
 /// had. Once per process; None (stderr untouched) where that isn't possible.
 pub fn start(name: &str) -> Option<&'static Path> {
-    let path = orchard_cache::runlog::start(name, &format!("orchard {} ({name})", env!("CARGO_PKG_VERSION")))?;
+    let title = format!("orchard {}, {} {} ({name})", version(), std::env::consts::OS, std::env::consts::ARCH);
+    let path = orchard_cache::runlog::start(name, &title)?;
     orchard_cache::runlog::capture_stderr(true);
     Some(path)
+}
+
+/// The version, and in a published build the commit it was built from, as
+/// the command line's run log says it: which build a log came from.
+fn version() -> String {
+    match option_env!("ORCHARD_BUILD") {
+        Some(commit) => format!("{} ({})", env!("CARGO_PKG_VERSION"), commit.get(..12).unwrap_or(commit)),
+        None => env!("CARGO_PKG_VERSION").to_owned(),
+    }
 }
 
 /// The log file of this run, once started.

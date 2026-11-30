@@ -132,3 +132,45 @@ fn only_the_pongo_routes_take_a_pongo() {
     // Then
     assert_eq!(takes, [true, true, false, false]);
 }
+
+fn dfu(ecid: &str, pwned: Option<&str>) -> Device {
+    Device {
+        mode: Mode::Dfu,
+        system: None,
+        location: "1-1".into(),
+        product: None,
+        identity: orchard_usb::Identity { ecid: Some(ecid.into()), pwned: pwned.map(str::to_owned), ..Default::default() },
+    }
+}
+
+#[test]
+fn a_device_not_in_pwned_dfu_mode_needs_the_person_without_waiting() {
+    let found = dfu("0x1a2b", None);
+    let started = Instant::now();
+    let err = wait_pwned(&found, Duration::ZERO, || Ok(vec![dfu("0x1a2b", None)])).unwrap_err();
+    assert_eq!(err.code, Code::NeedsInput);
+    assert_eq!(err.code.exit_status(), 5);
+    assert!(started.elapsed() < Duration::from_millis(200));
+}
+
+#[test]
+fn the_wait_ends_when_the_same_device_is_in_pwned_dfu_mode() {
+    let found = dfu("0x1a2b", None);
+    let mut calls = 0;
+    let got = wait_pwned(&found, Duration::from_secs(5), || {
+        calls += 1;
+        Ok(match calls {
+            1 => vec![dfu("1a2b", None), dfu("0x99", Some("usbliter8"))],
+            _ => vec![dfu("0x99", Some("usbliter8")), dfu("1A2B", Some("usbliter8"))],
+        })
+    })
+    .unwrap();
+    assert_eq!(got.identity.pwned.as_deref(), Some("usbliter8"));
+    assert_eq!(calls, 2);
+}
+
+#[test]
+fn no_wait_parses() {
+    assert!(args(&["--no-wait"]).no_wait);
+    assert!(!args(&[]).no_wait);
+}

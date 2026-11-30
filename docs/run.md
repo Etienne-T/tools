@@ -37,7 +37,10 @@ the `ibss` route is the one there is, and no tool of ours enters their boot
 ROM either: a board running usbliter8 does, with the device plugged into it.
 The device then shows as `usbliter8` under Pwned in `devices`, and from there
 `orchard run` goes on as from gaster: Apple's iBSS, patched, then m1n1. The
-iBSS takes any manifest, so no ticket of the device is needed.
+iBSS takes any manifest, so no ticket of the device is needed. Found in plain
+DFU mode, the device is waited for in pwned DFU mode, up to
+`ORCHARD_PWNED_DFU_SECONDS` (600); `--no-wait` ends at once instead, with
+status 5.
 
 ## The 32-bit boards
 

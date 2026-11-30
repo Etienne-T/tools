@@ -305,6 +305,10 @@ pub struct LaunchArgs {
     /// Seconds to wait for DFU mode; 0 waits for ever
     #[arg(long, default_value = "0")]
     pub wait: u64,
+    /// End at once (status 5) where the device has to be in pwned DFU mode
+    /// first and is not, instead of waiting for it (ORCHARD_PWNED_DFU_SECONDS)
+    #[arg(long)]
+    pub no_wait: bool,
     /// Write the full run log here (also the runtime's own messages)
     #[arg(long)]
     pub log: Option<PathBuf>,
@@ -2124,6 +2128,9 @@ pub fn launch(global: &Global, args: &LaunchArgs) -> ExitCode {
     }
     let mut shared = Shared::new(App::Launcher, args.wait, global);
     let mut chosen = false;
+    // Since when the device is waited for in pwned DFU mode, and how long.
+    let mut pwned_since = None;
+    let pwned_wait = orchard_runtime::flags::pwned_dfu_wait();
     loop {
         out.term.tick();
         shared.tick(&mut out);
@@ -2137,6 +2144,9 @@ pub fn launch(global: &Global, args: &LaunchArgs) -> ExitCode {
         };
         if INTERRUPTS.load(Ordering::SeqCst) > 0 {
             return finish(&mut out, Exit::Interrupted, "interrupted", "Ctrl-C");
+        }
+        if shared.last == "wait-pwned" && pwned_since.is_some_and(|since: Instant| since.elapsed() >= pwned_wait) {
+            return not_pwned(&mut out);
         }
         let Some(flow) = flow else {
             if let Some(code) = idle(&mut out, &shared.last, &mut shared.waiting, args.wait) {
@@ -2166,12 +2176,17 @@ pub fn launch(global: &Global, args: &LaunchArgs) -> ExitCode {
             }
             State::Launching { .. } => shared.starting(&mut out, &flow, first),
             State::Restarting { slow, .. } => shared.restarting(&mut out, *slow, first),
+            // Getting there is the person's: launch only waits, up to
+            // ORCHARD_PWNED_DFU_SECONDS, or not at all with --no-wait.
             State::WaitPwned { .. } => {
                 if first {
                     out.term.live(None);
                     out.event(json!({"event": "needs", "action": "pwned-dfu"}));
-                    out.sub(orchard_flow::for_device("Put your iPad in pwned DFU mode with your board."));
-                    out.term.live_restart(vec![s("Waiting for it in pwned DFU mode", SUB)]);
+                    if args.no_wait {
+                        return not_pwned(&mut out);
+                    }
+                    out.sub("Waiting for the device in pwned DFU mode");
+                    pwned_since = Some(Instant::now());
                 }
             }
             State::DfuAgain { device, why, .. } => shared.dfu_again(&mut out, &flow, device, *why, "", args.wait, first),
@@ -2239,6 +2254,13 @@ pub fn launch(global: &Global, args: &LaunchArgs) -> ExitCode {
             _ => {}
         }
     }
+}
+
+/// The device did not come in pwned DFU mode, or was not waited for.
+fn not_pwned(out: &mut Out) -> ExitCode {
+    out.fail("The device is not in pwned DFU mode");
+    out.sub("Put it in pwned DFU mode, then run this again.");
+    finish(out, Exit::NeedsInput, "needs-input", "pwned-dfu")
 }
 
 #[cfg(test)]
@@ -2330,6 +2352,18 @@ mod tests {
         assert_eq!(ios_answer("14.8"), Some(orchard_flow::OsVersion::Below15));
         assert_eq!(ios_answer("15"), Some(orchard_flow::OsVersion::AtLeast15));
         assert_eq!(ios_answer("new"), None);
+    }
+
+    #[test]
+    fn launch_can_end_instead_of_waiting_for_pwned_dfu_mode() {
+        use clap::Parser;
+        let launch = |given: &[&str]| match crate::args::Cli::try_parse_from([&["orchard", "launch"], given].concat()).map(|cli| cli.command) {
+            Ok(crate::args::Command::Launch(args)) => args.no_wait,
+            _ => panic!("{given:?} does not parse"),
+        };
+        assert!(launch(&["--no-wait"]));
+        assert!(!launch(&[]));
+        assert_eq!(Exit::NeedsInput as u8, orchard_cache::Code::NeedsInput.exit_status());
     }
 
     #[test]
