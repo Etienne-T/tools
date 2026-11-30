@@ -242,10 +242,13 @@ impl Executor {
                             // environment's (ORCHARD_PALERA1N_BETA=0) or 3.0.
                             let pinned = if two { palera1n_2_pin(os, arch).map(|p| (p, PALERA1N_2_RELEASE)) } else { crate::flags::palera1n_pin() };
                             let (pin, release) = pinned.ok_or_else(|| Error::new(Code::NotFound, "palera1n publishes no build for this computer"))?;
+                            // Fetched again when the options change: which one.
+                            eprintln!("fetch tools: palera1n {}", release.rsplit('/').next().unwrap_or(release));
                             self.palera1n(pin, release)?;
                         }
                         Tool::Checkra1n => {
                             if let Some((pin, release)) = crate::flags::checkra1n_pin() {
+                                eprintln!("fetch tools: checkra1n from {release}");
                                 self.palera1n(pin, release)?;
                             }
                         }
