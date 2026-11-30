@@ -97,6 +97,8 @@ pub struct Executor {
     wanted: Arc<Mutex<Vec<Tool>>>,
     /// A Pongo to use instead of the release's (`--pongo`, testing a build).
     pongo: Option<PathBuf>,
+    /// The install goes into this disk file instead of the device's storage.
+    disk_file: Option<crate::disk_file::DiskFile>,
     /// The boot route asked for (`--boot`, else ORCHARD_BOOT).
     boot: Option<String>,
     /// An m1n1 for the launcher to start instead of the published one
@@ -121,7 +123,7 @@ impl Executor {
     }
 
     pub fn new(data: Option<&Path>, cache: &Path, events: Sender<Event>) -> Executor {
-        Executor { explicit_data: data.map(Path::to_owned), data: Arc::default(), cache: cache.to_owned(), events, release: Arc::default(), release_arm: Arc::default(), kernel: Arc::default(), index: String::new(), companion: None, overlay: Arc::default(), verified: Arc::default(), pongo: None, boot: crate::flags::boot(), m1n1: None, platform: None, downloads: Arc::default(), tools: Arc::default(), wanted: Arc::default(), serials: Arc::default() }
+        Executor { explicit_data: data.map(Path::to_owned), data: Arc::default(), cache: cache.to_owned(), events, release: Arc::default(), release_arm: Arc::default(), kernel: Arc::default(), index: String::new(), companion: None, overlay: Arc::default(), verified: Arc::default(), pongo: None, disk_file: None, boot: crate::flags::boot(), m1n1: None, platform: None, downloads: Arc::default(), tools: Arc::default(), wanted: Arc::default(), serials: Arc::default() }
     }
 
     /// The tools the next `Fetch(Asset::Palera1n)` brings.
@@ -345,6 +347,16 @@ impl Executor {
     pub fn with_pongo(mut self, path: &Path) -> Executor {
         self.pongo = Some(path.to_owned());
         self
+    }
+
+    /// Installs into a disk file on this computer instead of the device's storage.
+    pub fn with_disk_file(mut self, disk: crate::disk_file::DiskFile) -> Executor {
+        self.disk_file = Some(disk);
+        self
+    }
+
+    pub fn disk_file(&self) -> Option<&crate::disk_file::DiskFile> {
+        self.disk_file.as_ref()
     }
 
     /// Has the launcher start this m1n1 instead of the published one.

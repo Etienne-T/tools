@@ -131,6 +131,7 @@ to the run's log.
 | --- | --- |
 | `ORCHARD_BOOT=ROUTE` | the boot route, as `--boot ROUTE` ([install.md](install.md#how-the-device-is-entered)); `--boot` counts over it |
 | `ORCHARD_PALERA1N_BETA=0` | palera1n v2.4 instead of the 3.0 beta |
+| `ORCHARD_DISK_GB=N` | the size of a new disk file for `install --disk`, sparse (32) |
 | `ORCHARD_UNRESPONSIVE_SECONDS=N` | how long a device running iPadOS may go unanswered after it is plugged in before the installer says it isn't responding (10) |
 | `ORCHARD_PORT_RESET_SECONDS=N` | seconds after the exploit before the USB port is reset (Linux, 10 by default); 0: no reset |
 | `ORCHARD_BUSY_CPU=1` | as `--busy-cpu` ([install.md](install.md#when-the-exploit-never-gets-in)) |

@@ -9,6 +9,14 @@ and fails if it is missing or empty.
 
 ## [Unreleased]
 
+### Command line
+
+- `orchard install --disk [FILE]` installs into a disk file on this computer
+  instead of the device's storage, which stays as it is: by default
+  `<distribution>-<board>.img` in Orchard's disks folder. A file of that name
+  already there is never overwritten without asking (another one beside it,
+  or replace it); `--another` and `--replace` answer without a terminal.
+
 ## [0.3.1] - 2026-11-30
 
 ### Command line

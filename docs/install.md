@@ -51,10 +51,36 @@ the release. Each file is checked before it is used.
 A storage that is not split, with no `--split`, ends the run with exit
 status 5 and says so.
 
+## Into a disk file
+
+`--disk [FILE]` installs the system into a disk file on this computer
+instead of the device's storage: the device and iPadOS stay as they are.
+The run is the same until the install system is up; then the file is
+named, made and served to the device over the USB cable, and the install
+system installs onto it as onto its own storage. The device then restarts
+into iPadOS.
+
+- Without `FILE` (`orchard install omarchy-a --disk`) the file is
+  `<distribution>-<board>.img`, such as `omarchy-a-j71b.img`, in Orchard's
+  disks folder: `~/Library/Application Support/Orchard/disks` on macOS,
+  `~/.local/share/orchard/disks` on Linux. It holds the user's data, so it
+  is not in the cache.
+- A file of that name already there is never overwritten without asking:
+  the run asks whether to make another one beside it (`-2`, `-3` …, the
+  default) or replace it, which erases it and asks again. `--another` and
+  `--replace` answer without a terminal.
+- A new file is 32 GB (`ORCHARD_DISK_GB` changes it) and sparse: it takes
+  only the space written. It is a whole disk with a GPT, laid out as an
+  install on the device; its boot partition says which device and system
+  it was made for (`orchard/disk.json`).
+
+`--disk` takes the place of `--split` and `--no-split`.
+
 ## Without a terminal
 
 Nothing is asked. What no option answers ends the run with exit status 5 and
 names the option: `--yes`, `--password-file`, `--pin-file`, `--split GB`,
+`--replace` or `--another` (with `--disk`),
 `--apple-id` with `--apple-password-file`. Apple's sign-in code can only be
 typed, so a first sign-in with the Dopamine helper needs a terminal.
 Resizing and SSH are off unless their options are given.

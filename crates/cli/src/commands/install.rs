@@ -9,6 +9,7 @@ use crate::args::Global;
 use super::term::{bar, gradient, s, Span, Term, BLUE, FG, GREEN, MUTED, RED, SUB, TITLE, TRACK, YELLOW};
 use orchard_flow::recovery::{self, Phase, Run};
 use orchard_flow::{Again, App, Event, Flow, Layout, Link, Sequence, State, UsbMode, MIN_OMARCHY_GB};
+use orchard_runtime::disk_file::{Clash, DiskFile};
 use orchard_runtime::driver::{self, Observer, Options};
 use orchard_runtime::release::{Platform, Receipt};
 use serde_json::{json, Value};
@@ -49,6 +50,19 @@ pub struct InstallArgs {
     /// Don't resize and don't ask: the system goes into the existing split
     #[arg(long, conflicts_with = "split")]
     pub no_split: bool,
+    /// Install into a disk file on this computer instead of the device's
+    /// storage: FILE, else <distribution>-<board>.img in Orchard's disks
+    /// folder. The device and iPadOS stay as they are
+    #[arg(long, num_args = 0..=1, value_name = "FILE", conflicts_with_all = ["split", "no_split"])]
+    pub disk: Option<Option<PathBuf>>,
+    /// With --disk: a disk file of that name is there already; erase it and
+    /// install onto a new one in its place
+    #[arg(long, requires = "disk", conflicts_with = "another")]
+    pub replace: bool,
+    /// With --disk: a disk file of that name is there already; make a
+    /// second one beside it (-2, -3 …)
+    #[arg(long, requires = "disk")]
+    pub another: bool,
     /// Approve erasing the partitions after iPadOS
     #[arg(long)]
     pub yes: bool,
@@ -712,7 +726,8 @@ impl Observer for Relay {
     fn quit(&mut self) {}
 }
 
-fn start(app: App, global: &Global, index: Option<String>, boot: Option<&str>, busy_cpu: bool, m1n1: Option<&Path>, platform: Option<Platform>, demo: bool) -> Result<(driver::Handle, Receiver<Flow>), String> {
+#[allow(clippy::too_many_arguments)]
+fn start(app: App, global: &Global, index: Option<String>, boot: Option<&str>, busy_cpu: bool, m1n1: Option<&Path>, platform: Option<Platform>, disk: Option<DiskFile>, demo: bool) -> Result<(driver::Handle, Receiver<Flow>), String> {
     let (tx, rx) = mpsc::channel();
     if busy_cpu {
         orchard_runtime::flags::set_busy_cpu();
@@ -722,6 +737,7 @@ fn start(app: App, global: &Global, index: Option<String>, boot: Option<&str>, b
     options.boot = boot.map(str::to_owned);
     options.m1n1 = m1n1.map(Path::to_owned);
     options.platform = platform;
+    options.disk_file = disk;
     // The board data and cache the person names, as every other command.
     options.data = global.data.clone();
     if let Some(cache) = &global.cache {
@@ -1399,7 +1415,14 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
     };
     catch_interrupts();
     out.term.live_restart(vec![s("Reading the release", SUB)]);
-    let (handle, rx) = match start(App::Installer, global, Some(index), args.boot.as_deref().or(args.short.route()), args.busy_cpu, args.m1n1.as_deref(), kernel.as_ref().map(local_platform), args.demo) {
+    // --disk: the file, and how a taken name is settled (asked here when neither flag says).
+    let (disk_answers, answers) = mpsc::channel();
+    let disk = args.disk.as_ref().map(|file| DiskFile {
+        file: file.clone(),
+        clash: if args.replace { Clash::Replace } else if args.another { Clash::Another } else { Clash::Ask },
+        answers: Some(std::sync::Arc::new(std::sync::Mutex::new(answers))),
+    });
+    let (handle, rx) = match start(App::Installer, global, Some(index), args.boot.as_deref().or(args.short.route()), args.busy_cpu, args.m1n1.as_deref(), kernel.as_ref().map(local_platform), disk, args.demo) {
         Ok(h) => h,
         Err(e) => {
             out.fail(format!("Couldn't start: {e}"));
@@ -1453,6 +1476,8 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
     let mut slow_said = false;
     let mut lost_said = false;
     let mut ctrl_c_said = false;
+    let mut disk_asked = false;
+    let mut disk_said = false;
     loop {
         out.term.tick();
         shared.tick(&mut out);
@@ -1489,6 +1514,38 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
             }
             continue;
         };
+        // --disk: a file of the name is there already. Replacing erases it, so it is never the default.
+        if let Some(path) = flow.disk_exists.as_ref().filter(|_| !disk_asked) {
+            disk_asked = true;
+            out.term.live(None);
+            out.term.blank();
+            out.heading("A disk file is there already", None);
+            out.term.line(vec![s(format!("  {path}"), BLUE)]);
+            out.sub("Replacing it erases what is on it. Another one goes beside it.");
+            let q = vec![s("  ", FG), s("1", BLUE), s(" another disk  ", MUTED), s("2", BLUE), s(" replace it  ", MUTED), s("[1] ", MUTED)];
+            match out.term.ask(q, false) {
+                Some(a) if a.trim() == "2" => {
+                    let sure = out.term.ask(vec![s("  Erase it? Type ", FG), s("yes", BLUE), s(": ", FG)], false);
+                    let _ = disk_answers.send(if sure.as_deref() == Some("yes") { Clash::Replace } else { Clash::Another });
+                }
+                Some(_) => {
+                    let _ = disk_answers.send(Clash::Another);
+                }
+                None => {
+                    out.event(json!({"event": "needs", "action": "input", "flag": "--replace or --another"}));
+                    out.fail(format!("{path} is there already: run again with --replace (erases it) or --another"));
+                    send(Event::Quit);
+                    std::thread::sleep(Duration::from_secs(1));
+                    return finish(&mut out, Exit::NeedsInput, "needs-input", "--replace or --another");
+                }
+            }
+        }
+        if let Some(path) = flow.disk_file.as_ref().filter(|_| !disk_said) {
+            disk_said = true;
+            out.term.live(None);
+            out.event(json!({"event": "disk-file", "path": path}));
+            out.muted(format!("Installing into {path}"));
+        }
         let first = match shared.see(&mut out, &flow) {
             Next::Skip => continue,
             Next::Exit(code) => return code,
@@ -1650,6 +1707,8 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
                     // terminal nothing is resized.
                     let resize = match resize_chosen {
                         Some(resize) => resize,
+                        // A disk file: the device's storage isn't touched.
+                        None if args.disk.is_some() => false,
                         None if args.split.is_some() => true,
                         None if args.no_split || !out.term.tty => false,
                         None => {
@@ -1943,6 +2002,17 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
                     out.term.line(l);
                 }
                 out.term.blank();
+                if let Some(path) = &flow.disk_file {
+                    out.term.line(vec![s("✓ ", GREEN), s(format!("{name} is installed in the disk file"), TITLE)]);
+                    out.term.line(vec![s(format!("  {path}"), BLUE)]);
+                    if let Some(t) = took {
+                        let mut l = vec![s("  ", FG)];
+                        l.extend(gradient(&format!("Installed in {t:.1}s")));
+                        out.term.line(l);
+                    }
+                    out.sub(orchard_flow::for_device("Your iPad restarts into iPadOS; nothing on it was changed."));
+                    return finish(&mut out, Exit::Done, "done", "");
+                }
                 out.term.line(vec![s("✓ ", GREEN), s(format!("{name} is starting"), TITLE)]);
                 if let Some(t) = took {
                     let mut l = vec![s("  ", FG)];
@@ -2024,7 +2094,7 @@ fn secret_pair(out: &mut Out, label: &str, again: &str, flag: &str, given: Optio
 pub fn launch(global: &Global, args: &LaunchArgs) -> ExitCode {
     let mut out = Out { term: Term::new(args.log.as_deref()), json: global.json };
     catch_interrupts();
-    let (handle, rx) = match start(App::Launcher, global, None, args.boot.as_deref().or(args.short.route()), args.busy_cpu, args.m1n1.as_deref(), None, args.demo) {
+    let (handle, rx) = match start(App::Launcher, global, None, args.boot.as_deref().or(args.short.route()), args.busy_cpu, args.m1n1.as_deref(), None, None, args.demo) {
         Ok(h) => h,
         Err(e) => {
             out.fail(format!("Couldn't start: {e}"));

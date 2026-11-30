@@ -262,6 +262,47 @@ pub fn guid_bytes(text: &str) -> Result<[u8; 16]> {
     Ok([raw[3], raw[2], raw[1], raw[0], raw[5], raw[4], raw[7], raw[6], raw[8], raw[9], raw[10], raw[11], raw[12], raw[13], raw[14], raw[15]])
 }
 
+/// A new, empty table for a disk of `total` sectors of `sector` bytes with
+/// the disk GUID `guid`: the protective MBR and both copies, 128 entries,
+/// as (byte offset, bytes) to write. Usable space starts where an iPhone's
+/// does (LBA 6 with 4 KiB sectors).
+pub fn empty(sector: u64, total: u64, guid: [u8; 16]) -> Result<Vec<(u64, Vec<u8>)>> {
+    let count = 128u32;
+    let array = (count as u64 * ENTRY as u64).div_ceil(sector);
+    if !(512..=65536).contains(&sector) || total < 2 * (2 + array) + 1 {
+        return Err(Error("too small for a GPT"));
+    }
+    let entries = vec![0u8; count as usize * ENTRY];
+    let header = |my: u64, other: u64, entries_lba: u64| {
+        let mut h = vec![0u8; sector as usize];
+        h[..8].copy_from_slice(SIGNATURE);
+        h[8..12].copy_from_slice(&0x0001_0000u32.to_le_bytes());
+        h[12..16].copy_from_slice(&92u32.to_le_bytes());
+        h[24..32].copy_from_slice(&my.to_le_bytes());
+        h[32..40].copy_from_slice(&other.to_le_bytes());
+        h[40..48].copy_from_slice(&(2 + array).to_le_bytes());
+        h[48..56].copy_from_slice(&(total - 2 - array).to_le_bytes());
+        h[56..72].copy_from_slice(&guid);
+        h[72..80].copy_from_slice(&entries_lba.to_le_bytes());
+        h[80..84].copy_from_slice(&count.to_le_bytes());
+        h[84..88].copy_from_slice(&(ENTRY as u32).to_le_bytes());
+        h[88..92].copy_from_slice(&crc32fast::hash(&entries).to_le_bytes());
+        let sum = crc32fast::hash(&h[..92]);
+        h[16..20].copy_from_slice(&sum.to_le_bytes());
+        h
+    };
+    // One partition of type 0xee over the whole disk, as far as 32 bits reach.
+    let mut mbr = vec![0u8; 512];
+    mbr[446 + 4] = 0xee;
+    mbr[446 + 1..446 + 4].copy_from_slice(&[0, 2, 0]);
+    mbr[446 + 5..446 + 8].copy_from_slice(&[0xff, 0xff, 0xff]);
+    mbr[446 + 8..446 + 12].copy_from_slice(&1u32.to_le_bytes());
+    mbr[446 + 12..446 + 16].copy_from_slice(&u32::try_from(total - 1).unwrap_or(u32::MAX).to_le_bytes());
+    mbr[510..512].copy_from_slice(&[0x55, 0xaa]);
+    let (primary, backup) = (header(1, total - 1, 2), header(total - 1, 1, total - 1 - array));
+    Ok(vec![(0, mbr), (sector, primary), (2 * sector, entries.clone()), ((total - 1 - array) * sector, entries), ((total - 1) * sector, backup)])
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -302,6 +343,27 @@ pub mod tests {
             h
         };
         (header(1, total - 1, 2), header(total - 1, 1, total - 1 - array), entries)
+    }
+
+    #[test]
+    fn an_empty_table_reads_back_with_all_its_space_free() {
+        let (sector, total) = (4096u64, 1000u64);
+        let mut disk = vec![0u8; (sector * total) as usize];
+        for (at, bytes) in empty(sector, total, [7; 16]).unwrap() {
+            disk[at as usize..at as usize + bytes.len()].copy_from_slice(&bytes);
+        }
+        let read = |lba: u64| {
+            let header = &disk[(lba * sector) as usize..((lba + 1) * sector) as usize];
+            let (at, count) = entries_of(header).unwrap();
+            let entries = &disk[(at * sector) as usize..(at * sector) as usize + count as usize * 128];
+            parse(header, entries).unwrap()
+        };
+        let (primary, backup) = (read(1), read(total - 1));
+        assert!(primary.agrees_with(&backup));
+        assert!(primary.partitions.is_empty());
+        assert_eq!(primary.free(), [(6, total - 11)]);
+        assert_eq!(&primary.header[56..72], &[7; 16]);
+        assert_eq!(&disk[510..512], &[0x55, 0xaa]);
     }
 
     #[test]
