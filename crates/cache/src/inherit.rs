@@ -77,9 +77,10 @@ mod tests {
     use std::io::Write;
     use std::os::fd::AsRawFd;
 
-    /// What `sh` reads from the descriptor named in `TEST_FD`, if it can.
+    /// What `sh` reads from the descriptor named in `TEST_FD`, if it can
+    /// (through /dev/fd: dash redirects only single-digit descriptors).
     fn read_in(command: &mut Command) -> String {
-        let output = command.arg("-c").arg(r#"cat <&"$TEST_FD" 2>/dev/null"#).output().unwrap();
+        let output = command.arg("-c").arg(r#"cat "/dev/fd/$TEST_FD" 2>/dev/null"#).output().unwrap();
         String::from_utf8_lossy(&output.stdout).into_owned()
     }
 
