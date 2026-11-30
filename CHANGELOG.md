@@ -9,6 +9,8 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 ## [Unreleased]
 
+## [0.3.7] - 2026-12-01
+
 ### Installer and launcher
 
 - The iPad Pros from 2018 on, and the iPad Air 4, iPad mini 6, iPad 10 and
@@ -22,8 +24,6 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 - The installer's tips say plainly that Apple's USB-C to Lightning cable isn't
   supported: starting the device fails with it. Any other USB-C to Lightning
   cable works, and so does a USB-A to Lightning cable.
-### Installer and launcher
-
 - Every device Orchard builds for shows as supported; the amber
   "experimental" badge is gone.
 
