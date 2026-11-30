@@ -63,11 +63,14 @@ fn session(disk: &Disk, status: u32, sends: Vec<Vec<u8>>, close: bool) -> (End, 
             dev_tx.send(b.to_vec()).unwrap();
         }
         let mut seen = hello;
+        // Everything the host answers, until it lets the link go: a slow
+        // fsync (a busy CI machine) may keep it quiet for a while.
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while let Ok(more) = dev_rx.recv_timeout(Duration::from_millis(200)) {
-            seen.extend_from_slice(&more);
-            if std::time::Instant::now() > deadline {
-                break;
+        loop {
+            match dev_rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(more) => seen.extend_from_slice(&more),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if std::time::Instant::now() < deadline => {}
+                Err(_) => break,
             }
         }
         if close {
