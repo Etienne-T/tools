@@ -278,6 +278,43 @@ fn the_version_question_is_kept_and_never_overrides_what_the_device_said() {
     assert!(matches!(&s, State::Found { device, .. } if device.os == OsVersion::Exact(v("16.5"))));
 }
 
+/// An iPad mini 3: an A7, where only checkra1n gets in (iOS 12 to 14.8.1).
+fn mini3() -> Device {
+    Device {
+        id: DeviceId("0x7F5F".into()),
+        board: "j85m".into(),
+        name: "iPad mini 3 (Wi-Fi)".into(),
+        routes: Routes {
+            access: vec![Access { helper: Helper::Checkra1n, versions: vec![(v("12.0"), Some(v("14.8.1")))] }],
+            boot: vec![Start::Checkra1n, Start::Ibss],
+        },
+        ..ipad6()
+    }
+}
+
+#[test]
+fn a_chip_whose_routes_all_end_below_15_is_asked_its_version_in_dfu_and_recovery_mode() {
+    use rules::{found, helper, Next};
+    let app = App::Installer;
+    let options = Options::default();
+    // Unanswered: asked, not turned away before the question.
+    for mode in [UsbMode::Dfu, UsbMode::Recovery] {
+        let f = found(app, &options, &mini3(), mode, false);
+        assert_ne!(f.next, Next::VersionUnsupported, "{mode:?}");
+        assert!(f.can_continue && f.version_question, "{mode:?}");
+    }
+    assert_eq!(helper(&options, &mini3()), Some(Helper::Checkra1n));
+    // "12 to 14": checkra1n.
+    let (s, _) = run(app, State::start(), vec![dfu(mini3()), Event::SelectVersion(OsVersion::Below15)]);
+    assert_ne!(kind(app, &s), ScreenKind::VersionUnsupported);
+    // "15 or later": nothing gets in, and it says so.
+    let later = Device { os: OsVersion::AtLeast15, ..mini3() };
+    assert_eq!(found(app, &options, &later, UsbMode::Dfu, false).next, Next::VersionUnsupported);
+    // iOS says a version past checkra1n's: the same.
+    assert_eq!(found(app, &options, &on(mini3(), "15.0"), UsbMode::Normal, false).next, Next::VersionUnsupported);
+    assert_eq!(found(app, &options, &on(mini3(), "12.5.5"), UsbMode::Normal, false).next, Next::RoomAfterRestart);
+}
+
 #[test]
 fn unsupported_device_gets_its_own_screen() {
     let (s, _) = update(App::Installer, State::start(), seen(ipad8(), UsbMode::Normal));
