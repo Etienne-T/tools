@@ -9,6 +9,13 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 ## [Unreleased]
 
+### Command line
+
+- The iPad 8's touch firmware can be made: firmware recipes can send a
+  touch image in the small pieces the iPad 8's touch controller takes
+  (`z2fw-from-mtfw@2`), and two more of its calibrations reach the
+  controller.
+
 ### Installer and launcher
 
 - On Linux, allowing USB access no longer fails when the desktop's password
