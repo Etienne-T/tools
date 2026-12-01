@@ -396,6 +396,9 @@ pub enum Event {
     DiskExists(String),
     /// An install into a disk file goes into this file.
     DiskFile(String),
+    /// The device's name for plain ssh (`ssh ipad`), written for the
+    /// install that lets this computer sign in.
+    SshName(String),
     /// The system just installed and started says it is ready (its
     /// release's ready file is there): the end screen says "is ready".
     SystemReady,
@@ -547,6 +550,9 @@ pub struct Flow {
     pub disk_file: Option<String>,
     /// The installed system said it is ready (the end screen's title).
     pub system_ready: bool,
+    /// The device's name for plain ssh, once the install wrote it; the
+    /// address stands in without one.
+    pub ssh_name: Option<String>,
     /// The split erases partitions: its confirmation dialog is open.
     pub confirming_split: bool,
     /// The launcher's chosen entry was handed to m1n1 and is starting.
@@ -687,7 +693,7 @@ impl Flow {
     }
 
     pub fn new() -> Flow {
-        Flow { ask_entry: false, state: State::start(), assets: Assets::default(), write_waiting: false, start_waiting: None, boot_waiting: None, companion: false, split_problem: None, install_problem: None, resuming: false, boot_stalled: false, booting: false, unresponsive: false, disk_exists: None, disk_file: None, system_ready: false, confirming_split: false, entry_started: false, start_attempt: 0, start_problem: None, start_log: Vec::new(), others: Vec::new(), held: Vec::new(), options: Options::default(), at: None, welcome: false, enter_problem: None }
+        Flow { ask_entry: false, state: State::start(), assets: Assets::default(), write_waiting: false, start_waiting: None, boot_waiting: None, companion: false, split_problem: None, install_problem: None, resuming: false, boot_stalled: false, booting: false, unresponsive: false, disk_exists: None, disk_file: None, system_ready: false, ssh_name: None, confirming_split: false, entry_started: false, start_attempt: 0, start_problem: None, start_log: Vec::new(), others: Vec::new(), held: Vec::new(), options: Options::default(), at: None, welcome: false, enter_problem: None }
     }
 
     /// The asset the current step waits for, for "Getting your iPad ready…".
@@ -765,6 +771,22 @@ pub fn restart_steps(sequence: Sequence) -> &'static str {
         Sequence::HomePower => "hold the Home and power buttons until the Apple logo appears",
         Sequence::VolumeDownSide => "hold the volume down and power buttons until the Apple logo appears",
         Sequence::VolumeSequence => "press volume up, then volume down, then hold the power button until the Apple logo appears",
+    }
+}
+
+/// The address every Orchard system has on its USB network.
+pub const USB_ADDRESS: &str = "172.16.42.1";
+
+/// macOS holds a USB device it hasn't seen back until the user allows it:
+/// the install system, and the installed system's USB network once it starts.
+pub const ALLOW_ACCESSORY: &str = "If your Mac asks to allow an accessory, click Allow.";
+
+/// How to sign in over the cable: `ssh NAME` where this computer gave the
+/// device a name (`ssh ipad`), else `ssh USER@ADDRESS`.
+pub fn ssh_command(user: &str, name: Option<&str>) -> String {
+    match name {
+        Some(name) => format!("ssh {name}"),
+        None => format!("ssh {user}@{USB_ADDRESS}"),
     }
 }
 
@@ -982,6 +1004,10 @@ fn step_inner(app: App, mut flow: Flow, event: Event) -> (Flow, Vec<Effect>) {
         }
         Event::SystemReady => {
             flow.system_ready = matches!(flow.state, State::Starting { .. });
+            return (flow, out);
+        }
+        Event::SshName(name) => {
+            flow.ssh_name = Some(name);
             return (flow, out);
         }
         Event::DiskFile(path) => {
