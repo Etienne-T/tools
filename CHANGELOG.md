@@ -25,6 +25,11 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 - On Linux, allowing USB access no longer fails when the desktop's password
   dialog can't authorise (WSL, sessions without a polkit agent): the terminal's
   sudo asks instead. On WSL it asks there right away.
+- Installing a system (`orchard install` and the installer app) uses the
+  device data, boot routes and firmware recipes of the orchard release the
+  system was built on, so they match the kernel and boot files it installs.
+  A release that doesn't name one, and the launcher, use orchard's newest
+  release as before; `--data` and `ORCHARD_DATA` still come first.
 
 ## [0.3.12] - 2026-12-01
 
