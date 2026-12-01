@@ -49,6 +49,19 @@ impl Report for Updated {
     }
 }
 
+/// Whether version `have` is at least `want` ("0.10.0" > "0.9.3").
+fn at_least(have: &str, want: &str) -> bool {
+    let parts = |v: &str| v.split('.').map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    let (have, want) = (parts(have), parts(want));
+    for i in 0..have.len().max(want.len()) {
+        let (h, w) = (have.get(i).copied().unwrap_or(0), want.get(i).copied().unwrap_or(0));
+        if h != w {
+            return h > w;
+        }
+    }
+    true
+}
+
 /// Whether `path` is a build in a source checkout, which is rebuilt, not
 /// replaced.
 fn built_here(path: &Path) -> bool {
@@ -63,6 +76,14 @@ pub fn update(_: &Global, nightly: bool) -> Result<Output> {
         return Err(Error::new(Code::Refused, format!("{} was built in a source checkout", path.display())).hint("build it again with cargo; update replaces an installed program"));
     }
     let to = String::from_utf8_lossy(&published::fetch(&format!("{builds}/BUILD"), 1 << 10)?).trim().to_owned();
+    // A program as new as the release, or newer (a nightly), stays: only
+    // --nightly takes the newest build of main.
+    if !nightly {
+        let release = String::from_utf8_lossy(&published::fetch(&format!("{builds}/VERSION"), 1 << 10)?).trim().to_owned();
+        if at_least(env!("CARGO_PKG_VERSION"), &release) {
+            return Ok(Updated { path: path.display().to_string(), from: BUILT_FROM, to: BUILT_FROM.unwrap_or(&to).to_owned(), changed: false }.into());
+        }
+    }
     if BUILT_FROM == Some(to.as_str()) {
         return Ok(Updated { path: path.display().to_string(), from: BUILT_FROM, to, changed: false }.into());
     }
@@ -105,5 +126,16 @@ mod tests {
     fn this_computer_has_a_published_file() {
         let asset = asset().unwrap();
         assert!(asset.starts_with(concat!(env!("CARGO_BIN_NAME"), "-")), "{asset}");
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    #[test]
+    fn newer_or_equal_stays() {
+        assert!(super::at_least("0.3.9", "0.3.8"));
+        assert!(super::at_least("0.3.8", "0.3.8"));
+        assert!(super::at_least("0.10.0", "0.9.3"));
+        assert!(!super::at_least("0.3.7", "0.3.8"));
     }
 }

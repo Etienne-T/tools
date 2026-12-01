@@ -13,11 +13,12 @@ NAME=orchard
 BUILDS=${ORCHARD_BUILDS_URL:-https://github.com/OrchardLinux/tools/releases/latest/download}
 bin=${ORCHARD_BIN:-$HOME/.local/bin}
 needs=usbmuxd
+nightly=
 
 say() { printf '%s\n' "$*"; }
 for arg in "$@"; do
     case "$arg" in
-        --nightly) BUILDS=${ORCHARD_BUILDS_URL:-https://github.com/OrchardLinux/tools/releases/download/nightly} ;;
+        --nightly) nightly=1; BUILDS=${ORCHARD_BUILDS_URL:-https://github.com/OrchardLinux/tools/releases/download/nightly} ;;
         --window) needs="usbmuxd window" ;;
         *) say "Unknown option $arg (--nightly, --window)." >&2; exit 1 ;;
     esac
@@ -43,8 +44,23 @@ else
     fail 'sha256sum or shasum is needed to check the download.'
 fi
 
+# Whether version $1 is at least $2 ("0.10.0" > "0.9.3").
+at_least() {
+    [ -n "$1" ] && [ -n "$2" ] && awk -v a="$1" -v b="$2" 'BEGIN {
+        n = split(a, x, "."); m = split(b, y, "."); if (m > n) n = m
+        for (i = 1; i <= n; i++) { if (x[i] + 0 > y[i] + 0) exit 0; if (x[i] + 0 < y[i] + 0) exit 1 }
+        exit 0 }'
+}
+
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+# An installed orchard as new as the release, or newer (a nightly), stays;
+# --nightly always takes the newest build of main.
+have=$([ -x "$bin/$NAME" ] && "$bin/$NAME" --version 2>/dev/null | awk '{print $2}' || true)
+want=$([ -n "$nightly" ] || curl -fsSL "$BUILDS/VERSION" 2>/dev/null || true)
+if [ -z "$nightly" ] && at_least "$have" "$want"; then
+    say "orchard $have is installed already (the latest release is $want)."
+else
 curl -fsSL -o "$work/SHA256SUMS" "$BUILDS/SHA256SUMS" || fail "Couldn't download the build's checksums."
 curl -fL --progress-bar -o "$work/$asset" "$BUILDS/$asset" || fail "Couldn't download $asset."
 expected=$(awk -v name="$asset" '$2 == name || $2 == "./" name {print $1}' "$work/SHA256SUMS")
@@ -58,6 +74,7 @@ chmod 755 "$work/$asset"
 cp "$work/$asset" "$bin/.$NAME-$$"
 mv -f "$bin/.$NAME-$$" "$bin/$NAME"
 say "Installed $("$bin/$NAME" --version) in $bin."
+fi
 case ":$PATH:" in
     *":$bin:"*)
         # Another program of the name earlier on PATH would be run instead.
