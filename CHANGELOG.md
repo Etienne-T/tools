@@ -17,9 +17,9 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
   in two versions install: once DFU mode told which version it is, the
   install stopped with "the kernel package is not resolved yet". The
   installer now fetches that version's kernel and firmware.
-- On Linux without usbmuxd, the installer says to install it instead of
-  asking for a replug: without it, no device running iOS answers or shows
-  "Trust This Computer".
+- On Linux without usbmuxd, the command-line installer says to install it
+  instead of asking for a replug: without it, no device running iOS answers
+  or shows "Trust This Computer".
 
 ### Command line
 
