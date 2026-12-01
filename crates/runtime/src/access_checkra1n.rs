@@ -72,16 +72,26 @@ fn not_running(error: &Error) -> bool {
     error.code == Code::NotFound
 }
 
+/// checkra1n 0.12.4 for macOS is an Intel program: on Apple silicon it
+/// needs Rosetta, and without it macOS refuses to start it ("Bad CPU type").
+fn spawn_error(error: std::io::Error) -> Error {
+    if cfg!(target_os = "macos") && error.raw_os_error() == Some(86) {
+        return fail("checkra1n needs Rosetta on this Mac. Install it with: softwareupdate --install-rosetta --agree-to-license");
+    }
+    error.into()
+}
+
 /// Runs checkra1n until the device's SSH server answers, and returns the
 /// device's UDID.
 fn start_ios(executor: &Executor) -> Result<String> {
-    let (pin, release) = crate::flags::checkra1n_pin().ok_or_else(|| Error::new(Code::NotFound, "checkra1n publishes no build for this computer"))?;
+    // 0.12.4: the build whose start brings its loader and SSH server.
+    let (pin, release) = crate::flags::checkra1n_jailbreak_pin().ok_or_else(|| Error::new(Code::NotFound, "checkra1n publishes no build for this computer"))?;
     let checkra1n = executor.palera1n(pin, release)?;
     let (log, log_path) = executor.log_file("checkra1n")?;
     let mut command = Command::new(&checkra1n);
-    // -v: it says when the device drops off after the exploit, which the
-    // USB port reset goes by.
-    command.args(["--cli", "-v"]).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
+    // Verbose: it says when the device drops off after the exploit, which
+    // the USB port reset goes by.
+    command.args(["--cli", "--verbose-logging"]).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
     // Resolved while the device is in DFU mode: its node goes away after.
     let reset_off = crate::flags::port_reset().is_some_and(|w| w.is_zero());
     let in_dfu: Vec<_> = orchard_usb::list().map(|all| all.into_iter().filter(|d| d.mode == orchard_usb::Mode::Dfu).collect()).unwrap_or_default();
@@ -95,7 +105,7 @@ fn start_ios(executor: &Executor) -> Result<String> {
         crate::busy::pin(&mut command, core);
         crate::busy::Busy::start(&others)
     });
-    let mut child = command.spawn()?;
+    let mut child = command.spawn().map_err(spawn_error)?;
     let until = Instant::now() + BOOT;
     let outcome = loop {
         std::thread::sleep(Duration::from_secs(3));

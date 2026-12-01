@@ -52,6 +52,13 @@ The run needs a terminal and stays connected until then. A session that
 ended before its cleanup is undone at the start of the next one. It uses
 the computer's own `ssh` program.
 
+This route runs checkra1n 0.12.4, its last full release: its start brings
+checkra1n's loader and SSH server into iOS, which the copy goes through.
+(The 0.1337.3 preview that starts PongoOS for the launcher boots iOS
+without them.) Its macOS build is an Intel program, so an Apple silicon Mac
+needs Rosetta (`softwareupdate --install-rosetta --agree-to-license`). Its
+release notes say A7 devices do not work with its Linux build.
+
 DFU mode does not tell the iOS version, so a device on iOS 14 or older is
 only refused by palera1n itself.
 
