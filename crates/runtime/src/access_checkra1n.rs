@@ -46,6 +46,30 @@ fn fail(message: impl Into<String>) -> Error {
     Error::new(Code::Refused, message.into())
 }
 
+/// The A7's chip file (`soc`): checkra1n's Linux build doesn't support it
+/// officially, though it often works, so the route keeps trying there.
+const A7: &str = "s5l8960x";
+const LINUX_A7: &str = "checkra1n's Linux build doesn't support A7 devices officially. If it keeps failing, run this step from a Mac; the rest of the install works from Linux.";
+
+/// A failed start on a chip with `soc`, with one more line under it on a
+/// Linux host for an A7 device; any other failure stays as it is.
+fn on_host(mut error: Error, soc: &str, linux: bool) -> Error {
+    if linux && soc == A7 {
+        error.hint = Some(match error.hint.take() {
+            Some(hint) => format!("{hint}\n{LINUX_A7}"),
+            None => LINUX_A7.to_owned(),
+        });
+    }
+    error
+}
+
+/// checkra1n's start on the device, and the SSH connection it brings; a
+/// failure of either says what helps on this host.
+fn start(executor: &Executor, soc: &str) -> Result<(String, Ssh)> {
+    let started = start_ios(executor).and_then(|udid| Ssh::open(&udid).map(|ssh| (udid, ssh)));
+    started.map_err(|e| on_host(e, soc, cfg!(target_os = "linux")))
+}
+
 /// The one device running iOS on USB, by its UDID.
 fn udid() -> Result<Option<String>> {
     let mut usb: Vec<_> = usbmux::devices(Path::new(usbmux::SOCKET))?.into_iter().filter(|d| d.usb).collect();
@@ -334,11 +358,11 @@ pub struct Companion {
 
 const COMPANION: &str = "/private/var/OrchardCompanion";
 
-/// Starts iOS on the device in DFU mode with checkra1n and the companion's
-/// `helper` there, taking `token` and saying `system` for what is installed.
-pub fn companion(executor: &Executor, helper: &[u8], token: &str, system: &str) -> Result<Companion> {
-    let udid = start_ios(executor)?;
-    let ssh = Ssh::open(&udid)?;
+/// Starts iOS on the device in DFU mode, on a chip with `soc`, with
+/// checkra1n and the companion's `helper` there, taking `token` and saying
+/// `system` for what is installed.
+pub fn companion(executor: &Executor, soc: &str, helper: &[u8], token: &str, system: &str) -> Result<Companion> {
+    let (udid, ssh) = start(executor, soc)?;
     let (program, pidfile) = (format!("{COMPANION}/orchard-companion"), format!("{COMPANION}/helper.pid"));
     ssh.must(
         &format!("if [ -f {pidfile} ]; then kill \"$(cat {pidfile})\" 2>/dev/null; fi; rm -rf {COMPANION}; umask 077; mkdir -p {COMPANION}"),
@@ -401,13 +425,13 @@ fn refused<T>(connected: &Result<T>) -> bool {
 /// `done` waits for the person to say they have finished, watching `gone`
 /// meanwhile, and is asked again when a resize still runs. A device that
 /// restarts without checkra1n (after the app renamed iOS's snapshot) starts
-/// over with checkra1n. `say` is told each step.
-pub fn run(executor: &Executor, app: &Older, say: &dyn Fn(&str), done: &mut dyn FnMut(&dyn Fn() -> bool) -> Result<Asked>) -> Result<()> {
+/// over with checkra1n. `soc` is the device's chip; `say` is told each step.
+pub fn run(executor: &Executor, soc: &str, app: &Older, say: &dyn Fn(&str), done: &mut dyn FnMut(&dyn Fn() -> bool) -> Result<Asked>) -> Result<()> {
     if !app.app.iter().any(|(path, _)| path == "ResizeAPFS") {
         return Err(Error::new(Code::Format, "the release's app for iOS 12 to 14 has no executable"));
     }
     loop {
-        match round(executor, app, say, done)? {
+        match round(executor, soc, app, say, done)? {
             Asked::Done => return Ok(()),
             Asked::Restarted => say(RESTARTED),
         }
@@ -415,11 +439,10 @@ pub fn run(executor: &Executor, app: &Older, say: &dyn Fn(&str), done: &mut dyn 
 }
 
 /// One checkra1n start and one session.
-fn round(executor: &Executor, app: &Older, say: &dyn Fn(&str), done: &mut dyn FnMut(&dyn Fn() -> bool) -> Result<Asked>) -> Result<Asked> {
+fn round(executor: &Executor, soc: &str, app: &Older, say: &dyn Fn(&str), done: &mut dyn FnMut(&dyn Fn() -> bool) -> Result<Asked>) -> Result<Asked> {
     say("Starting iOS with checkra1n");
-    let udid = start_ios(executor)?;
+    let (udid, ssh) = start(executor, soc)?;
     say("iOS is up; copying Resize APFS");
-    let ssh = Ssh::open(&udid)?;
     ssh.must(&format!("{}; {}", leftover(OLD_SESSION, OLD_APP), leftover(SESSION, APP)), "Removing an earlier session", None)?;
     // 755: the app runs as mobile and must read its bundle; the helper trusts
     // it only while nobody but root can change it.
@@ -513,6 +536,21 @@ mod tests {
         let nowhere = std::env::temp_dir().join("orchard-no-usbmuxd-here");
         assert!(not_running(&usbmux::devices(&nowhere).unwrap_err()));
         assert!(!not_running(&fail("more than one device running iOS is connected; connect only the one to resize")));
+    }
+
+    #[test]
+    fn a_failed_start_on_linux_says_a7_is_not_officially_supported() {
+        let failed = || fail("checkra1n failed (exit status: 1); its log: /tmp/checkra1n.log");
+        let a7 = on_host(failed(), "s5l8960x", true);
+        assert_eq!(a7.message, failed().message);
+        assert_eq!(a7.hint.as_deref(), Some(LINUX_A7));
+        assert!(a7.to_string().ends_with(&format!("\n{LINUX_A7}")));
+        // Under a hint the error already has.
+        let hinted = on_host(failed().hint("unlock the device"), "s5l8960x", true);
+        assert_eq!(hinted.hint.as_deref(), Some(format!("unlock the device\n{LINUX_A7}").as_str()));
+        // An A8 on Linux, and an A7 on a Mac: no line.
+        assert_eq!(on_host(failed(), "t7000", true).hint, None);
+        assert_eq!(on_host(failed(), "s5l8960x", false).hint, None);
     }
 
     #[test]

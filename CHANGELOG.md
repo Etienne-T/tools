@@ -25,6 +25,10 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 - The installer shows the device's own short name to sign in with
   (`ssh ipad`), and on a Mac a yellow hint to allow the accessory, now also
   on the end screen, where the started system asks for it again.
+- When checkra1n's start fails on Linux for an A7 device, the installer and
+  `orchard resize --checkra1n` say under the error that checkra1n's Linux
+  build doesn't support A7 devices officially and that this step can be run
+  from a Mac while the rest of the install works from Linux.
 
 ## [0.3.14] - 2026-12-02
 
