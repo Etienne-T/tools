@@ -9,6 +9,8 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 ## [Unreleased]
 
+## [0.3.11] - 2026-12-01
+
 ### Command line
 
 - `orchard dfu enter` brings the connected iPad or iPhone into DFU mode, as
