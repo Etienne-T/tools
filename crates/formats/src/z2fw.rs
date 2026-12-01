@@ -35,6 +35,8 @@ const PROVIDERS: &[&str] = &[
     "firefly-p100-calibration",
     "ext-multi-touch-calibration",
     "prox-calibration",
+    "pbr-calibration",
+    "kona-2h-calibration",
 ];
 
 type Record = (u32, Vec<u8>);
