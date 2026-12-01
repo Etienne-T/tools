@@ -18,6 +18,7 @@ renames `[Unreleased]` in CHANGELOG.md to that version and date. Its checks
 fail if the section is missing or the version isn't newer than the last
 release. Once it is merged, the main run (`.github/workflows/release.yml`)
 builds every asset, tags its commit `v<version>`, publishes the release
-with that section as its notes and asks Omarchy A to stamp its installer.
+with that section as its notes; Omarchy A's half-hourly schedule stamps
+its installer from it.
 No tag, draft or manual step; every other main run only updates `nightly`.
 A tag pushed by hand still releases the same way.
