@@ -10,6 +10,7 @@ The boot ROM's DFU protocol.
 
 | Command | Does |
 | --- | --- |
+| `dfu enter` | brings the connected device into DFU mode, as `palera1n -D`: a device running iOS goes into recovery mode by itself, then the button steps follow for its model; it starts nothing there (`--wait SECONDS`). `orchard run` does the same first when the device isn't in DFU mode yet |
 | `dfu status` | prints the DFU state and status |
 | `dfu clear-status` | clears an error status; the device returns to idle |
 | `dfu abort` | abandons a transfer in progress; the device returns to idle |

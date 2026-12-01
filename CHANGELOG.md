@@ -9,6 +9,13 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 ## [Unreleased]
 
+### Command line
+
+- `orchard dfu enter` brings the connected iPad or iPhone into DFU mode, as
+  `palera1n -D`: from iOS through recovery mode by itself, then the button
+  steps for the model, and nothing started there. `orchard run` guides the
+  same way when the device isn't in DFU mode yet.
+
 ## [0.3.10] - 2026-12-01
 
 ### Installer and launcher
