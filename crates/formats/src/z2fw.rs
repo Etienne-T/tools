@@ -422,10 +422,36 @@ pub fn from_gen1(p: &Profile, packet: &str, board: &Gen1) -> Result<Vec<u8>> {
     Ok(container(&records))
 }
 
-/// `z2fw-from-mtfw@1`: an MTFW personality listing HBPP load items
+/// `z2fw-from-mtfw@1` and `@2`: an MTFW personality listing HBPP load items
 /// (makez2fw's item path). Each calibration property loads Apple's default,
 /// then a calibration record, so a unit without the property keeps it.
-pub fn from_mtfw(mtfw: &[u8], profile: &str, otp_preflight: bool) -> Result<Vec<u8>> {
+/// Without a `bootloader` (`@1`) each binary is one blob counting its words
+/// minus one; with one (`@2`) it is split into blobs of at most `blob_size`
+/// bytes at advancing addresses, counted as `hbpp_version` asks, as
+/// makez2fw sends the iPad 8's (K1F19,9) image in 0x3f0-byte packets.
+pub fn from_mtfw(
+    mtfw: &[u8],
+    profile: &str,
+    otp_preflight: bool,
+    bootloader: Option<&Bootloader>,
+) -> Result<Vec<u8>> {
+    let (hbpp_version, blob_size) = blob_limits(bootloader)?;
+    let blobs = |address: u32, payload: &[u8]| -> Result<Vec<Record>> {
+        if payload.is_empty() {
+            return Err(Error("HBPP payload is empty or too large"));
+        }
+        payload
+            .chunks(blob_size)
+            .enumerate()
+            .map(|(n, part)| {
+                let at = u32::try_from(n * blob_size)
+                    .ok()
+                    .and_then(|offset| address.checked_add(offset))
+                    .ok_or(Error("HBPP address range overflows"))?;
+                Ok((SEND, encode_blob_for(at, part, hbpp_version)?))
+            })
+            .collect()
+    };
     let items = personality(mtfw, profile)?;
     let config = one_config(&items, "Z2")?;
     let hbpp = hbpp_config(config, true)?;
@@ -451,13 +477,13 @@ pub fn from_mtfw(mtfw: &[u8], profile: &str, otp_preflight: bool) -> Result<Vec<
                 if truthy(item.get("SysConfigKey")) {
                     return Err(Error("HBPP binary item with per-unit data"));
                 }
-                records.push((SEND, encode_blob(address, data(item, "Payload")?)?));
+                records.extend(blobs(address, data(item, "Payload")?)?);
             }
             "Property" => {
                 // Apple's default for a unit without the property, where
                 // there is one; anything else than data there is refused.
                 if truthy(item.get("Payload")) {
-                    records.push((SEND, encode_blob(address, data(item, "Payload")?)?));
+                    records.extend(blobs(address, data(item, "Payload")?)?);
                 }
                 records.push(calibration_record(
                     item.get("Property").and_then(Value::as_str).unwrap_or(""),
@@ -499,20 +525,7 @@ pub fn hidspi_from_mtfw(
     const ACK_BLOB: u16 = 0x4bc1;
     const ACK_WRITE: u16 = 0x4ad1;
     const ACK_ANY: u16 = 0xffff;
-    let (hbpp_version, blob_size) = match bootloader {
-        None => (MINUS_ONE_SINCE, usize::MAX),
-        Some(b) => {
-            let version = u32::try_from(b.hbpp_version)
-                .ok()
-                .filter(|v| (0x100..=0xffff).contains(v))
-                .ok_or(Error("HBPP version out of range"))?;
-            let size = usize::try_from(b.blob_size)
-                .ok()
-                .filter(|s| *s != 0 && s % 4 == 0 && *s <= 0x40000)
-                .ok_or(Error("blob size is not a whole number of words up to 256 KiB"))?;
-            (version, size)
-        }
-    };
+    let (hbpp_version, blob_size) = blob_limits(bootloader)?;
     let items = personality(mtfw, profile)?;
     one_config(&items, "HIDSPI")?;
     let read_on_error = items.iter().find(|i| {
@@ -902,8 +915,26 @@ fn calibration_record(
 /// it, all of them.
 const MINUS_ONE_SINCE: u32 = 0x104;
 
+/// The HBPP version and the most payload bytes of one blob: the
+/// bootloader's, or one blob of any size counted as from HBPP 0x104.
+fn blob_limits(bootloader: Option<&Bootloader>) -> Result<(u32, usize)> {
+    let Some(b) = bootloader else {
+        return Ok((MINUS_ONE_SINCE, usize::MAX));
+    };
+    let version = u32::try_from(b.hbpp_version)
+        .ok()
+        .filter(|v| (0x100..=0xffff).contains(v))
+        .ok_or(Error("HBPP version out of range"))?;
+    let size = usize::try_from(b.blob_size)
+        .ok()
+        .filter(|s| *s != 0 && s % 4 == 0 && *s <= 0x40000)
+        .ok_or(Error("blob size is not a whole number of words up to 256 KiB"))?;
+    Ok((version, size))
+}
+
 /// An HBPP blob packet carrying a payload, with the word-count-minus-one
 /// length that `decode_blob` reads back.
+#[cfg(test)]
 fn encode_blob(address: u32, payload: &[u8]) -> Result<Vec<u8>> {
     encode_blob_for(address, payload, MINUS_ONE_SINCE)
 }
@@ -1248,6 +1279,54 @@ mod tests {
         assert!(calibration_record("prox-calibration", &n(0x100c), &n(4), &mut providers).is_err());
         assert!(calibration_record("unknown", &n(0x3000), &n(4), &mut providers).is_err());
         assert!(calibration_record("prox-calibration", &n(0x1010), &n(4), &mut providers).is_ok());
+    }
+
+    const Z2: &[u8] = br#"<dict><key>P,1</key><array>
+        <dict><key>Type</key><string>Binary</string>
+            <key>Address</key><integer size="32">0x1000</integer>
+            <key>Payload</key><data>AAECAwQFBgcICQ==</data></dict>
+        <dict><key>Type</key><string>Config</string><key>Config</key>
+            <dict><key>Protocol</key><string>Z2</string></dict></dict>
+    </array></dict>"#;
+
+    /// The payloads of a container's SEND records.
+    fn sent(c: &[u8]) -> Vec<&[u8]> {
+        let le32 = |at: usize| u32::from_le_bytes(c[at..at + 4].try_into().unwrap());
+        let (mut at, mut out) = (8, Vec::new());
+        while at < c.len() {
+            let (code, len) = (le32(at), le32(at + 4) as usize);
+            if code == SEND {
+                out.push(&c[at + 8..at + 8 + len]);
+            }
+            at += 8 + len.div_ceil(4) * 4;
+        }
+        out
+    }
+
+    #[test]
+    fn z2_splits_binaries_for_the_bootloader() {
+        let whole = from_mtfw(Z2, "P,1", false, None).unwrap();
+        let payload: Vec<u8> = (0..10).collect();
+        assert_eq!(sent(&whole), [&encode_blob(0x1000, &payload).unwrap()[..]]);
+
+        let bootloader = Bootloader {
+            hbpp_version: 0x104,
+            blob_size: 8,
+        };
+        let split = from_mtfw(Z2, "P,1", false, Some(&bootloader)).unwrap();
+        let blobs: Vec<_> = sent(&split)
+            .iter()
+            .map(|p| decode_blob(p, 0x104).unwrap())
+            .collect();
+        assert_eq!(blobs, [(0x1000, (0..8).collect()), (0x1008, vec![8, 9, 0, 0])]);
+        // From HBPP 0x104 a blob counts its words minus one.
+        assert_eq!(be16(&sent(&split)[0][4..6]), 1);
+
+        let bad = Bootloader {
+            hbpp_version: 0x104,
+            blob_size: 6,
+        };
+        assert!(from_mtfw(Z2, "P,1", false, Some(&bad)).is_err());
     }
 
     #[test]

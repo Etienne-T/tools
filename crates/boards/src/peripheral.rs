@@ -87,8 +87,11 @@ enum Touch {
         packet: String,
         values: [u64; 5],
     },
+    /// An MTFW personality's Z2 load items; with what its bootloader takes
+    /// where the recipe says so.
     Mtfw {
         otp_preflight: bool,
+        bootloader: Option<Bootloader>,
     },
     /// A HIDSPI controller's op list; with what its bootloader takes where
     /// the recipe says so.
@@ -307,7 +310,10 @@ fn touch(data: &[u8], profile: &str, kind: &Touch) -> Result<Vec<u8>> {
             };
             z2fw::from_gen1(&mtprops()?, packet, &board)?
         }
-        Touch::Mtfw { otp_preflight } => z2fw::from_mtfw(data, profile, *otp_preflight)?,
+        Touch::Mtfw {
+            otp_preflight,
+            bootloader,
+        } => z2fw::from_mtfw(data, profile, *otp_preflight, bootloader.as_ref())?,
         Touch::Hidspi(bootloader) => z2fw::hidspi_from_mtfw(data, profile, bootloader.as_ref())?,
     })
 }
@@ -456,8 +462,19 @@ fn parse(raw: &catalog::Step, recipe: &Recipe) -> Result<Option<Step>> {
         "z2fw-from-mtfw@1" => (
             touch(Touch::Mtfw {
                 otp_preflight: flag("otp_preflight")?,
+                bootloader: None,
             })?,
             &["otp_preflight", "profile"],
+        ),
+        "z2fw-from-mtfw@2" => (
+            touch(Touch::Mtfw {
+                otp_preflight: flag("otp_preflight")?,
+                bootloader: Some(Bootloader {
+                    hbpp_version: int("hbpp_version")?,
+                    blob_size: int("blob_size")?,
+                }),
+            })?,
+            &["blob_size", "hbpp_version", "otp_preflight", "profile"],
         ),
         "hidspi-from-mtfw@1" => (touch(Touch::Hidspi(None))?, &["profile"]),
         "hidspi-from-mtfw@2" => (
@@ -760,6 +777,40 @@ mod tests {
         }
         assert!(read > 0, "{dir} has no board with a firmware recipe");
         assert!(failed.is_empty(), "\n{}", failed.join("\n"));
+    }
+
+    #[test]
+    fn z2fw_mtfw_step_versions_take_their_parameters() {
+        let recipe = recipe(&[("mtfw", b"x")], vec![]);
+        let with = |name: &str, numbers: &[(&str, u64)]| {
+            let mut step = step(name, Some("mtfw"), &[("profile", "P,1")]);
+            step.params.insert("otp_preflight".to_string(), false.into());
+            for (key, value) in numbers {
+                step.params.insert(key.to_string(), (*value).into());
+            }
+            parse(&step, &recipe)
+        };
+        let touch = |bootloader| Step::Touch {
+            profile: "P,1".into(),
+            kind: Touch::Mtfw {
+                otp_preflight: false,
+                bootloader,
+            },
+        };
+        assert_eq!(with("z2fw-from-mtfw@1", &[]).unwrap(), Some(touch(None)));
+        assert_eq!(
+            with(
+                "z2fw-from-mtfw@2",
+                &[("hbpp_version", 0x104), ("blob_size", 0x3f0)]
+            )
+            .unwrap(),
+            Some(touch(Some(Bootloader {
+                hbpp_version: 0x104,
+                blob_size: 0x3f0,
+            })))
+        );
+        assert!(with("z2fw-from-mtfw@1", &[("blob_size", 0x3f0)]).is_err());
+        assert!(with("z2fw-from-mtfw@2", &[("hbpp_version", 0x104)]).is_err());
     }
 
     #[test]
