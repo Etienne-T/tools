@@ -58,6 +58,8 @@ fn words(name: &str) -> (&'static str, &'static str) {
         "podman" => ("Podman", "building"),
         "disk" => ("Free space", "building"),
         "ssh" => ("ssh-keygen", "SSH"),
+        "usbmuxd" => ("usbmuxd", "devices"),
+        "window" => ("Window libraries", "installer app"),
         _ => ("", ""),
     }
 }
@@ -131,18 +133,27 @@ fn package_manager() -> Option<(&'static str, Vec<String>)> {
         ("apt", words(&["sudo", "apt-get", "install", "-y"])),
         ("dnf", words(&["sudo", "dnf", "install", "-y"])),
         ("pacman", words(&["sudo", "pacman", "-S", "--needed", "--noconfirm"])),
+        ("zypper", words(&["sudo", "zypper", "--non-interactive", "install"])),
+        ("apk", words(&["sudo", "apk", "add"])),
+        ("xbps", words(&["sudo", "xbps-install", "-y"])),
     ]
     .into_iter()
     .find(|(_, argv)| on_path(&argv[1]).is_some())
 }
 
-/// What a tool's package is called by each package manager.
-fn package(tool: &str, manager: &str) -> Option<&'static str> {
+/// What a tool's packages are called by each package manager.
+fn packages(tool: &str, manager: &str) -> Option<Vec<&'static str>> {
     Some(match (tool, manager) {
-        ("podman", _) => "podman",
-        ("git", _) => "git",
-        ("python", "glu" | "brew" | "pacman") => "python",
-        ("python", _) => "python3",
+        ("podman", _) => vec!["podman"],
+        ("git", _) => vec!["git"],
+        ("python", "glu" | "brew" | "pacman") => vec!["python"],
+        ("python", _) => vec!["python3"],
+        // Linux only: on macOS it is part of the system.
+        ("usbmuxd", "glu" | "brew") => return None,
+        ("usbmuxd", _) => vec!["usbmuxd"],
+        // The installer's and the launcher's window: xkbcommon and xcb.
+        ("window", "apt" | "zypper") => vec!["libxkbcommon-x11-0", "libxkbcommon0", "libxcb1"],
+        ("window", "dnf" | "pacman" | "apk" | "xbps") => vec!["libxkbcommon-x11", "libxkbcommon", "libxcb"],
         _ => return None,
     })
 }
@@ -155,7 +166,7 @@ fn install_command(tool: &str) -> std::result::Result<Vec<String>, String> {
             false => format!("install {tool} with your system's package manager"),
         });
     };
-    argv.push(package(tool, manager).ok_or_else(|| format!("install {tool} yourself"))?.to_owned());
+    argv.extend(packages(tool, manager).ok_or_else(|| format!("install {tool} yourself"))?.into_iter().map(str::to_owned));
     Ok(argv)
 }
 
@@ -195,6 +206,23 @@ fn podman_machine() -> Machine {
 }
 
 /// Every check, in the order they are shown.
+/// The libraries the installer's and the launcher's window need on Linux;
+/// only asked for by name, since the command line doesn't need them.
+fn window_check() -> Check {
+    const FOR: &str = "the graphical installer and the launcher: their window";
+    const LIBRARIES: [&str; 3] = ["libxkbcommon-x11.so.0", "libxkbcommon.so.0", "libxcb.so.1"];
+    const DIRS: [&str; 8] = ["/usr/lib", "/usr/lib64", "/lib", "/lib64", "/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu", "/lib/x86_64-linux-gnu", "/lib/aarch64-linux-gnu"];
+    let missing: Vec<&str> = LIBRARIES.into_iter().filter(|lib| !DIRS.iter().any(|d| Path::new(d).join(lib).exists())).collect();
+    if !cfg!(target_os = "linux") || missing.is_empty() {
+        return Check { name: "window", state: State::Ready, needed_for: FOR, detail: "found".into(), setup: None };
+    }
+    let detail = format!("{} not found", missing.join(", "));
+    match install_command("window") {
+        Ok(argv) => Check { name: "window", state: State::Missing, needed_for: FOR, detail, setup: Some(format!("orchard setup window  ({})", argv.join(" "))) },
+        Err(how) => Check { name: "window", state: State::Yours, needed_for: FOR, detail: format!("{detail}; {how}"), setup: None },
+    }
+}
+
 fn checks(cache: &Path) -> Vec<Check> {
     let mut found = Vec::new();
     if cfg!(target_os = "linux") {
@@ -209,6 +237,9 @@ fn checks(cache: &Path) -> Vec<Check> {
                 setup: Some("orchard setup usb  (installs the udev rule; asks for your password)".into()),
             },
         });
+    }
+    if cfg!(target_os = "linux") {
+        found.push(tool("usbmuxd", "usbmuxd", "install: reaching a device running iOS on USB (Trust This Computer)"));
     }
     const PYTHON: &str = "build, inputs: orchard's recipes are Python scripts (3.11 or newer)";
     found.push(match orchard_build::python() {
@@ -301,10 +332,58 @@ fn run(argv: &[String], done: &mut Vec<String>) -> Result<()> {
     Ok(())
 }
 
+/// For the install scripts: what of `names` is missing, gotten with one
+/// command once the person says yes on the terminal. Without a terminal, or
+/// on no, the command is said instead; nothing here fails the script.
+fn ask_setup(known: &[Check], names: &[String]) -> ! {
+    let manager = package_manager();
+    let mut argv: Vec<String> = manager.as_ref().map(|(_, prefix)| prefix.clone()).unwrap_or_default();
+    let mut missing = Vec::new();
+    for check in known.iter().filter(|c| names.iter().any(|n| n == c.name)) {
+        let found = manager.as_ref().and_then(|(m, _)| packages(check.name, m));
+        match (&check.state, found) {
+            (State::Ready, _) => {}
+            (State::Missing, Some(found)) => {
+                argv.extend(found.into_iter().map(str::to_owned));
+                missing.push(check);
+            }
+            _ => eprintln!("{}: {} (needed for {})", check.name, check.detail, check.needed_for),
+        }
+    }
+    if missing.is_empty() {
+        std::process::exit(0);
+    }
+    let line = argv.join(" ");
+    for check in &missing {
+        eprintln!("{} is missing: needed for {}.", check.name, check.needed_for);
+    }
+    let answer = std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty").ok().and_then(|mut tty| {
+        use std::io::{BufRead, Write};
+        write!(tty, "Install it now with: {line}  [Y/n] ").ok()?;
+        tty.flush().ok()?;
+        let mut reply = String::new();
+        std::io::BufReader::new(tty).read_line(&mut reply).ok()?;
+        Some(reply.trim().to_ascii_lowercase())
+    });
+    match answer.as_deref() {
+        Some("" | "y" | "yes") => {
+            if let Err(e) = run(&argv, &mut Vec::new()) {
+                eprintln!("{e}. Install it yourself: {line}");
+            }
+        }
+        _ => eprintln!("Install it later with: {line}"),
+    }
+    std::process::exit(0)
+}
+
 /// Gets the named things, one by one; without a name, shows what there is.
-pub fn setup(global: &Global, names: &[String]) -> Result<Output> {
+pub fn setup(global: &Global, names: &[String], ask: bool) -> Result<Output> {
     let cache = cache_dir(global)?;
-    let known = checks(&cache);
+    let mut known = checks(&cache);
+    known.push(window_check());
+    if ask {
+        ask_setup(&known, names);
+    }
     let mut done = Vec::new();
     for name in names {
         let Some(check) = known.iter().find(|c| c.name == name) else {
@@ -347,10 +426,14 @@ mod tests {
 
     #[test]
     fn packages_are_named_as_each_manager_names_them() {
-        assert_eq!(package("python", "apt"), Some("python3"));
-        assert_eq!(package("python", "glu"), Some("python"));
-        assert_eq!(package("podman", "dnf"), Some("podman"));
-        assert_eq!(package("ssh", "apt"), None);
+        assert_eq!(packages("python", "apt"), Some(vec!["python3"]));
+        assert_eq!(packages("python", "glu"), Some(vec!["python"]));
+        assert_eq!(packages("podman", "dnf"), Some(vec!["podman"]));
+        assert_eq!(packages("ssh", "apt"), None);
+        assert_eq!(packages("usbmuxd", "xbps"), Some(vec!["usbmuxd"]));
+        assert_eq!(packages("usbmuxd", "brew"), None);
+        assert_eq!(packages("window", "apt"), Some(vec!["libxkbcommon-x11-0", "libxkbcommon0", "libxcb1"]));
+        assert_eq!(packages("window", "pacman"), Some(vec!["libxkbcommon-x11", "libxkbcommon", "libxcb"]));
     }
 
     #[test]

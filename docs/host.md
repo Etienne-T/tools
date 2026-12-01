@@ -7,14 +7,19 @@ the computer is little, and `doctor` lists it with what each is for.
 ## Installing and updating orchard
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/OrchardLinux/tools/main/install.sh | sh
+curl -fsSL https://github.com/OrchardLinux/tools/releases/latest/download/install.sh | sh
 orchard update
 ```
 
 The script puts `orchard` into `~/.local/bin` (`ORCHARD_BIN` names another
-directory) and needs no root. It takes the file for this computer from the
-newest build of the tools' main branch that passed its tests, checks it
-against the build's checksums, and replaces an older one in one step.
+directory). It takes the file for this computer from the latest release
+(`sh -s -- --nightly`: the newest build of main that passed its tests), checks
+it against the published checksums, and replaces an older one in one step. On
+Linux it then runs `orchard setup --ask usbmuxd`: what installing on a device
+needs from this computer, installed with the system's package manager (apt,
+dnf, pacman, zypper, apk or xbps) only after you say yes; without a terminal
+it says the command instead. `orchard update` follows releases the same way
+(`--nightly`: main).
 macOS (Apple Silicon and Intel) and Linux (x86_64 and aarch64).
 
 In WSL the command sees no iPad or iPhone until Windows hands the device

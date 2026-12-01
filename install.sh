@@ -1,15 +1,27 @@
 #!/bin/sh
-# Install orchard, the Orchard command line, or replace it with its newest
-# build:
-#   curl -fsSL https://raw.githubusercontent.com/OrchardLinux/tools/main/install.sh | sh
-# It goes into ~/.local/bin (ORCHARD_BIN names another directory). Nothing
-# needs root. `orchard update` does the same later.
+# Install orchard, the Orchard command line, or replace it with its latest
+# release:
+#   curl -fsSL https://github.com/OrchardLinux/tools/releases/latest/download/install.sh | sh
+# It goes into ~/.local/bin (ORCHARD_BIN names another directory); then, on
+# Linux, `orchard setup --ask` offers what this computer lacks for installing
+# (usbmuxd), asking first. `orchard update` replaces it later.
+#   sh -s -- --nightly   the newest build of main instead of the release
+#   sh -s -- --window    also the libraries the installer's window needs
+#                        (the distributions' install.sh passes it)
 set -eu
 NAME=orchard
-BUILDS=${ORCHARD_BUILDS_URL:-https://github.com/OrchardLinux/tools/releases/download/nightly}
+BUILDS=${ORCHARD_BUILDS_URL:-https://github.com/OrchardLinux/tools/releases/latest/download}
 bin=${ORCHARD_BIN:-$HOME/.local/bin}
+needs=usbmuxd
 
 say() { printf '%s\n' "$*"; }
+for arg in "$@"; do
+    case "$arg" in
+        --nightly) BUILDS=${ORCHARD_BUILDS_URL:-https://github.com/OrchardLinux/tools/releases/download/nightly} ;;
+        --window) needs="usbmuxd window" ;;
+        *) say "Unknown option $arg (--nightly, --window)." >&2; exit 1 ;;
+    esac
+done
 fail() { say "$*" >&2; exit 1; }
 
 case "$(uname -s)" in
@@ -56,3 +68,8 @@ esac
 # The launcher this replaces kept its downloaded nightlies, which nothing reads now.
 old=${XDG_CACHE_HOME:-$HOME/.cache}/orchard/tooling
 [ ! -d "$old" ] || say "The earlier launcher's downloaded nightlies are still in $old; nothing uses them any more."
+# What installing on a device needs from this computer, offered before the
+# first install (asks on the terminal; never fails this script).
+if [ "$(uname -s)" = Linux ] && "$bin/$NAME" setup --help 2>/dev/null | grep -q -- --ask; then
+    "$bin/$NAME" setup --ask $needs || true
+fi
