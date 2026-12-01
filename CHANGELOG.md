@@ -9,6 +9,13 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 ## [Unreleased]
 
+### Command line
+
+- `orchard update` says which release it installed and which it replaced
+  ("orchard 0.3.14 is installed (was 0.3.11)") instead of a build's commit,
+  and gets past a moment's server error from GitHub, which stopped it with
+  "http status: 500". `--nightly` still names the build.
+
 ### Installer and launcher
 
 - On iOS 12 to 14 (A7 to A11) the storage split no longer waits forever at
