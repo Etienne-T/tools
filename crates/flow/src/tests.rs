@@ -348,9 +348,10 @@ fn continue_from_ios_restarts_into_recovery_and_the_guided_run_follows() {
     // Off USB on its way: nothing changes.
     let (s, e) = update(app, s, Event::Detached { id: ipad.id.clone() });
     assert!(e.is_empty() && matches!(s, State::DfuAgain { .. }));
-    // In recovery mode: the run, waiting for Start.
+    // In recovery mode: the run, waiting for Start, and the device set to
+    // start normally again (auto-boot) at once.
     let (s, e) = update(app, s, recovery(ipad6()));
-    assert!(e.is_empty());
+    assert_eq!(e, vec![Effect::PrepareRecovery(ipad.id.clone())]);
     assert_eq!(phase(&s), Some(recovery::Phase::ready()));
     assert!(matches!(&s, State::DfuAgain { device, .. } if device.os == OsVersion::Exact(v("16.5"))), "the version it told stays");
     // DFU mode: the helper is started.
@@ -378,7 +379,9 @@ fn a_device_that_cannot_be_sent_into_recovery_says_why_until_it_goes() {
 fn continue_from_recovery_starts_at_the_steps_and_from_dfu_at_once() {
     let app = App::Installer;
     let (s, e) = run(app, State::start(), vec![recovery(ipad6()), Event::Continue]);
-    assert!(e.is_empty(), "nothing is sent before Start");
+    // Only auto-boot is set before Start: a device put into DFU mode by hand
+    // from here must still start its own iBoot normally (checkra1n on A7).
+    assert_eq!(e, vec![Effect::PrepareRecovery(ipad6().id)], "only auto-boot before Start");
     assert_eq!(phase(&s), Some(recovery::Phase::ready()));
     let (s, e) = run(app, State::start(), vec![dfu(ipad6()), Event::Continue]);
     assert_eq!(e, vec![Effect::BootIpadosWithOverlay(ipad6().id)]);
