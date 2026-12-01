@@ -15,12 +15,30 @@ use std::time::Duration;
 pub(crate) type Function = [u8; 2];
 
 /// Opens the serial port of `function` on the device at `device.location`.
+///
+/// After m1n1 or Linux re-enumerates on USB, the host takes a moment to
+/// bind its own CDC driver and publish the port (macOS through its IOKit
+/// registry, Linux through /sys): a lookup that runs at once usually comes
+/// too early. Look again for a few seconds before giving up.
 #[cfg(unix)]
 pub(crate) fn open(device: &Device, function: Function) -> Result<Tty, Fault> {
-    let path = find(&device.location, Some(function))?.ok_or_else(|| {
+    let mut path = None;
+    for attempt in 0..50 {
+        path = find(&device.location, Some(function))?;
+        if path.is_some() {
+            break;
+        }
+        // A gentle ramp: the port usually appears within the first 100 ms.
+        std::thread::sleep(Duration::from_millis(20 + 10 * attempt.min(8)));
+    }
+    let path = path.ok_or_else(|| {
         Fault::new(
             Kind::Disconnected,
-            format!("no serial port for the device at {}", device.location),
+            format!(
+                "no serial port for the device at {} after {} ms",
+                device.location,
+                50 * 100
+            ),
         )
     })?;
     crate::error::denied_a_while(|| Tty::open(&path))

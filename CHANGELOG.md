@@ -9,6 +9,14 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 ## [Unreleased]
 
+### Command line
+
+- The start of a device in m1n1 mode no longer fails with "no serial port
+  for the device" on macOS when the host has not published the port yet
+  (seen as `ChainFailed("opening the m1n1 proxy: …")` a fraction of a
+  second after the device re-enumerates): the port is looked for again
+  for a few seconds before the run gives up.
+
 ## [0.3.13] - 2026-12-02
 
 ### Command line
