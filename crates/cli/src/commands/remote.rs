@@ -123,6 +123,9 @@ pub fn ssh_access(global: &Global, user: Option<&str>) -> Result<Output> {
     }
     let keys = orchard_runtime::ssh_keys::keys(&cache)?;
     orchard_remote::grant(&target, &user, &password, &keys)?;
+    // Signed in: the system's host key may be new since this computer last
+    // saw 172.16.42.1 (a reinstall), and plain ssh would refuse it.
+    orchard_runtime::ssh_keys::forget_usb_host();
     // The user for shell and its kin; and the unit's host key may be new
     // since an earlier install, so it is learned again.
     orchard_runtime::ssh_keys::installed(&cache, &user, target.device.identity.unit.as_deref())?;

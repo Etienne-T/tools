@@ -429,6 +429,9 @@ impl Worker {
                     let unit = said.or_else(|| self.executor.serial_number(&device.id.0).map(|serial| crate::ssh_keys::unit(&serial)));
                     crate::ssh_keys::installed(self.executor.cache(), user, unit.as_deref())?;
                 }
+                // The new system has new host keys at the same address: the
+                // old ones would make plain ssh refuse it as a changed host.
+                crate::ssh_keys::forget_usb_host();
             }
         }
         // The started system says when it is ready (orchard's install step adds that to it).
