@@ -9,6 +9,8 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 ## [Unreleased]
 
+## [0.3.12] - 2026-12-01
+
 ### Command line
 
 - Booting Linux on the iPhone XR now starts its SmartIO coprocessor. The
