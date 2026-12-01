@@ -9,6 +9,13 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 ## [Unreleased]
 
+### Command line
+
+- Firmware recipes can take the speaker protection firmware of the iPhone
+  XR's audio codec from the IPSW (`cs42l75-clp@1`, from
+  `Firmware/N841_CallanFirmware.im4p`): without it the XR's speakers stay
+  silent under Linux.
+
 ## [0.3.14] - 2026-12-02
 
 ### Installer and launcher
