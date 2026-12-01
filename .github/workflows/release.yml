@@ -110,10 +110,9 @@ jobs:
 
   test:
     name: Test on ${{ matrix.name }}
-    # Pull requests on an Apple Silicon Mac. Main and tags on an Intel Mac:
-    # GitHub is short of arm64 Mac runners and drops a job that gets none
-    # within 15 minutes, which would hold back the release.
-    runs-on: ${{ matrix.runner || (github.event_name == 'pull_request' && 'macos-15' || 'macos-15-intel') }}
+    # Always an Intel Mac: GitHub is short of arm64 Mac runners and drops a
+    # job that gets none within 15 minutes, pull requests included.
+    runs-on: ${{ matrix.runner || 'macos-15-intel' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false

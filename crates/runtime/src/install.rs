@@ -401,7 +401,7 @@ impl Worker {
             .platform_for(&device.board)
             .ok_or_else(|| Error::new(Code::NotFound, format!("{} does not cover this board yet", release.name)))?
             .clone();
-        let firmware = firmware_files(&self.executor.firmware_dir(&device.board))?;
+        let firmware = firmware_files(&self.executor.firmware_for(&device.board)?)?;
         let mixin = install_env::firmware_mixin(&device.board, &firmware)?;
         let mixin_sha = sha256(&mixin);
         let map = std::fs::read(self.executor.download(&release.root_map)?).map_err(|e| Fail::Other(e.into()))?;
@@ -468,7 +468,7 @@ impl Worker {
             timed("put platform layer", platform.layer.bytes, t);
         }
         if !has(FIRMWARE) {
-            let firmware = firmware_files(&self.executor.firmware_dir(&device.board))?;
+            let firmware = firmware_files(&self.executor.firmware_for(&device.board)?)?;
             let mixin = install_env::firmware_mixin(&device.board, &firmware)?;
             let mixin_sha = sha256(&mixin);
             let t = std::time::Instant::now();

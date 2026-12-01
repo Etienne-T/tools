@@ -480,8 +480,15 @@ impl Executor {
         slot.as_ref().map(|(_, t)| t.clone())
     }
 
-    /// The board's kernel package as the KernelPackage asset resolved it.
+    /// The board's kernel package as the KernelPackage asset resolved it,
+    /// resolved now for a board the asset didn't run for: a board told
+    /// apart only later (iOS names one model for two boards, DFU mode the
+    /// chip) installs its own.
     pub fn kernel_package(&self, board: &str) -> Result<Resolved> {
+        if let Some(found) = self.kernel.lock().expect("kernel lock").get(board) {
+            return Ok(found.clone());
+        }
+        self.fetch(Asset::KernelPackage, Some(board))?;
         self.kernel
             .lock()
             .expect("kernel lock")
@@ -538,6 +545,16 @@ impl Executor {
     /// Where the board's firmware outputs are built.
     pub fn firmware_dir(&self, board: &str) -> PathBuf {
         self.cache.join("firmware").join(board)
+    }
+
+    /// The board's firmware, built now if the Firmware asset ran for
+    /// another board (one told apart only in DFU mode).
+    pub fn firmware_for(&self, board: &str) -> Result<PathBuf> {
+        let dir = self.firmware_dir(board);
+        if !dir.exists() {
+            self.fetch(Asset::Firmware, Some(board))?;
+        }
+        Ok(dir)
     }
 
     /// The release index to install from (the stamp's).

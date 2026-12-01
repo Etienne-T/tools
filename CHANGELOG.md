@@ -9,6 +9,18 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 ## [Unreleased]
 
+## [0.3.8] - 2026-12-01
+
+### Installer and launcher
+
+- The iPhone 6s and 6s Plus, the iPhone SE and the other models Apple built
+  in two versions install: once DFU mode told which version it is, the
+  install stopped with "the kernel package is not resolved yet". The
+  installer now fetches that version's kernel and firmware.
+- On Linux without usbmuxd, the command-line installer says to install it
+  instead of asking for a replug: without it, no device running iOS answers
+  or shows "Trust This Computer".
+
 ### Command line
 
 - `orchard run hardware-check` builds and boots one of orchard's examples by
