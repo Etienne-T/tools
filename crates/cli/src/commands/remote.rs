@@ -57,8 +57,16 @@ pub fn pull(global: &Global, args: &ReachArgs, remote: &str, local: &Path, seria
 }
 
 /// `ssh`'s way to one device on USB: through its own network interface.
-pub fn net_proxy(interface: &str, host: &str, port: u16) -> Result<Output> {
-    orchard_remote::proxy::run(interface, host, port)?;
+pub fn net_proxy(global: &Global, interface: Option<String>, unit: Option<String>, host: &str, port: u16) -> Result<Output> {
+    let interface = match (interface, unit) {
+        (Some(interface), _) => interface,
+        (None, Some(unit)) => {
+            let names = cache(global).map(|c| orchard_runtime::ssh_config::names(&c)).unwrap_or_default();
+            orchard_remote::proxy::interface_of(&unit, &names)?
+        }
+        (None, None) => unreachable!("clap requires one"),
+    };
+    orchard_remote::proxy::run(&interface, host, port)?;
     std::process::exit(0)
 }
 
@@ -66,12 +74,18 @@ pub fn net_proxy(interface: &str, host: &str, port: u16) -> Result<Output> {
 struct Access {
     user: String,
     keys: usize,
+    /// The device's name for plain ssh (`ssh USER@NAME`).
+    name: Option<String>,
 }
 
 impl Report for Access {
     fn human(&self) -> Vec<u8> {
         let keys = if self.keys == 1 { "1 key".to_owned() } else { format!("{} keys", self.keys) };
-        format!("SSH access for {} added from this computer ({keys}). Try: orchard shell\n", self.user).into_bytes()
+        let try_it = match &self.name {
+            Some(name) => format!("ssh {}@{name}", self.user),
+            None => "orchard shell".to_owned(),
+        };
+        format!("SSH access for {} added from this computer ({keys}). Try: {try_it}\n", self.user).into_bytes()
     }
 }
 
@@ -123,13 +137,25 @@ pub fn ssh_access(global: &Global, user: Option<&str>) -> Result<Output> {
     }
     let keys = orchard_runtime::ssh_keys::keys(&cache)?;
     orchard_remote::grant(&target, &user, &password, &keys)?;
-    // Signed in: the system's host key may be new since this computer last
-    // saw 172.16.42.1 (a reinstall), and plain ssh would refuse it.
-    orchard_runtime::ssh_keys::forget_usb_host();
     // The user for shell and its kin; and the unit's host key may be new
     // since an earlier install, so it is learned again.
     orchard_runtime::ssh_keys::installed(&cache, &user, target.device.identity.unit.as_deref())?;
-    Ok(Access { user, keys: keys.len() }.into())
+    // Plain ssh by the device's short name (and the address, for one device).
+    let name = match target.device.identity.unit.as_deref() {
+        Some(unit) => Some(orchard_runtime::ssh_config::add(&cache, unit, &device_model(global, &target.device), &user)?),
+        None => None,
+    };
+    Ok(Access { user, keys: keys.len(), name }.into())
+}
+
+/// The device's model (`iPad7,5`) from the board data, for its ssh name.
+fn device_model(global: &Global, device: &orchard_usb::Device) -> String {
+    let product = device.identity.board.as_deref().and_then(|board| {
+        let store = Store::open(global.cache.as_deref()).ok()?;
+        let data = orchard_boards::data::board_data::existing(global.data.as_deref(), &store)?;
+        orchard_boards::catalog::Catalog::open(&data).ok()?.board(board).ok()?.products.into_iter().next()
+    });
+    product.unwrap_or_default()
 }
 
 #[derive(Serialize)]

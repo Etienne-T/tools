@@ -118,8 +118,12 @@ pub enum Command {
     /// the same address)
     #[command(hide = true)]
     NetProxy {
+        /// The interface to connect through
+        #[arg(long, required_unless_present = "unit", conflicts_with = "unit")]
+        interface: Option<String>,
+        /// The device by its unit, or `any` for the only one connected
         #[arg(long)]
-        interface: String,
+        unit: Option<String>,
         host: String,
         port: u16,
     },

@@ -24,6 +24,27 @@ pub fn command(program: &str, interface: &str) -> String {
     format!("{program} net-proxy --interface {} %h %p", quote(interface))
 }
 
+/// The network interface of the Orchard system whose unit is `unit`, or of
+/// the only one connected for `any`. `names` are the device names `ssh`
+/// knows, said when `any` finds several.
+pub fn interface_of(unit: &str, names: &[String]) -> Result<String> {
+    let listed = orchard_usb::list().map_err(|e| Error::new(Code::Usb, e.to_string()))?;
+    let systems: Vec<_> = listed.into_iter().filter(|d| d.mode == orchard_usb::Mode::Linux && d.system.is_some()).collect();
+    let interfaces = orchard_usb::network_interfaces(&systems);
+    let found: Vec<(&orchard_usb::Device, &Option<String>)> =
+        systems.iter().zip(&interfaces).filter(|(d, _)| unit == "any" || d.identity.unit.as_deref() == Some(unit)).collect();
+    match found.as_slice() {
+        [] if unit == "any" => Err(Error::new(Code::NotFound, "no Orchard system is connected on USB")),
+        [] => Err(Error::new(Code::NotFound, "that device is not connected on USB")),
+        [(_, Some(interface))] => Ok(interface.clone()),
+        [(_, None)] => Err(Error::new(Code::NotFound, "the device's USB network isn't up on this computer")),
+        _ => Err(Error::new(Code::InvalidInput, match names {
+            [] => "several devices are connected: connect one at a time".to_owned(),
+            names => format!("several devices are connected: ssh to one by its name ({})", names.join(", ")),
+        })),
+    }
+}
+
 /// Opens a connection to `host`:`port` through `interface`.
 pub fn connect(interface: &str, host: &str, port: u16) -> Result<TcpStream> {
     if !orchard_usb::network_interface_name(interface) {
