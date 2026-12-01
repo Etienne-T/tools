@@ -1,23 +1,23 @@
 #!/bin/sh
-# Install @NAME@'s installer and Orchard (the launcher, which starts an
-# installed system later), then start the installer.
-#   curl -fsSL @BASE@/install.sh | sh
-# The command-line installer instead (no screen, scripts):
-#   curl -fsSL @BASE@/install.sh | sh -s -- --cli
-# That is the distribution's own command-line installer (from its latest
-# release); this script only hands over to it, also on Linux without a display
-# (an SSH session).
-# macOS: into ~/Applications (curl sets no quarantine flag, so it opens without
-# Gatekeeper's prompt). Linux: into ~/.local/bin, with a desktop entry and icons
-# in ~/.local/share. Nothing needs root, except the window's libraries and
-# usbmuxd on Linux if they are missing.
-# (A template: packaging/stamp.py fills in the names and this release's URL,
-# so it downloads from the release it came with, a pre-release too.)
+# Install @NAME@ on an iPad or iPhone:
+#   curl -fsSL @URL@ | sh
+#     the installer in its own window, and Orchard (the launcher, which starts
+#     the installed system later); on Linux without a display, the terminal
+#   curl -fsSL @URL@ | sh -s -- --cli
+#     the installer in this terminal
+# Both first install orchard, the command line, with its own install.sh, which
+# also offers what this computer lacks (usbmuxd; the window's libraries for
+# the window), asking first.
+# macOS: the apps into ~/Applications (curl sets no quarantine flag, so they
+# open without Gatekeeper's prompt). Linux: into ~/.local/bin, with desktop
+# entries and icons in ~/.local/share.
+# (A template: packaging/stamp.py fills in the distribution, its release index
+# and where the apps are.)
 set -eu
+# Where the installer and the launcher are; empty for a distribution without them.
 BASE=${ORCHARD_RELEASE_URL:-@BASE@}
-CLI_SCRIPT=${ORCHARD_CLI_SCRIPT:-@CLI@}
-# orchard, the command line (ssh-access, shell, update), in ~/.local/bin.
-TOOLS_SCRIPT=${ORCHARD_TOOLS_SCRIPT:-https://raw.githubusercontent.com/OrchardLinux/tools/main/install.sh}
+INDEX=@INDEX@
+TOOLS_SCRIPT=${ORCHARD_TOOLS_SCRIPT:-https://github.com/OrchardLinux/tools/releases/latest/download/install.sh}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -33,28 +33,43 @@ at_least() {
         for (i = 1; i <= n; i++) { if (x[i] + 0 > y[i] + 0) exit 0; if (x[i] + 0 < y[i] + 0) exit 1 }
         exit 0 }'
 }
-
-# The command line beside the apps, for what they don't do (orchard
-# ssh-access, orchard shell). Its failure keeps the installer.
+# orchard, the command line, and what this computer lacks (tools' install.sh).
 orchard_cli() {
-    curl -fsSL -o "$work/install-orchard.sh" "$TOOLS_SCRIPT" && sh "$work/install-orchard.sh" ||
-        say "Couldn't install orchard, the command line; the installer works without it."
+    command -v curl >/dev/null 2>&1 || { say 'curl is needed to download orchard.'; exit 1; }
+    curl -fsSL -o "$work/install-orchard.sh" "$TOOLS_SCRIPT" || { say "Couldn't download orchard's install.sh."; exit 1; }
+    sh "$work/install-orchard.sh" "$@"
+}
+orchard=${ORCHARD_BIN:-$HOME/.local/bin}/orchard
+
+terminal() {
+    orchard_cli
+    # Next to a local build, its own index.
+    case "$0" in
+        install.sh|*/install.sh)
+            here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+            [ ! -f "$here/index.toml" ] || INDEX="$here/index.toml" ;;
+    esac
+    # The installer asks on the terminal, also when this script came through a pipe.
+    if [ -t 0 ] || ! (: </dev/tty) 2>/dev/null; then
+        exec "$orchard" install "$INDEX"
+    fi
+    exec "$orchard" install "$INDEX" </dev/tty
 }
 
-cli() {
-    curl -fL --progress-bar -o "$work/install-cli.sh" "$CLI_SCRIPT" || { say "Couldn't download the command-line installer."; exit 1; }
-    sh "$work/install-cli.sh"
-    exit $?
-}
 case "${1:-}" in
-    --cli) cli ;;
+    --cli) terminal ;;
     "") ;;
-    *) say "Unknown option $1 (--cli installs the command-line installer)."; exit 1 ;;
+    *) say "Unknown option $1 (--cli: the installer in this terminal)."; exit 1 ;;
 esac
+[ -n "$BASE" ] || terminal
 if [ "$(uname -s)" = Linux ] && [ -z "${WAYLAND_DISPLAY:-}" ] && [ -z "${DISPLAY:-}" ]; then
-    say "No display here: installing the command-line installer instead."
-    cli
+    say "No display here: the installer runs in this terminal."
+    terminal
 fi
+case "$(uname -s)" in
+    Linux) orchard_cli --window ;;
+    *) orchard_cli ;;
+esac
 
 case "$(uname -s)" in
 Darwin)
@@ -72,7 +87,6 @@ Darwin)
         ditto -x -k "$work/launcher.zip" "$HOME/Applications"
         say "Installed Orchard, the launcher, in ~/Applications."
     fi
-    orchard_cli
     open "$HOME/Applications/Install @NAME@.app"
     ;;
 Linux)
@@ -111,22 +125,6 @@ Linux)
         printf '%s\n' "$LAUNCHER_VERSION" > "$version_file"
         say "Installed Orchard, the launcher, as $launcher."
         command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$share/applications" >/dev/null 2>&1 || true
-    fi
-    orchard_cli
-    # What the installer needs from the system: the window's libraries (an
-    # Omarchy desktop has them) and usbmuxd (the iPad's connection while splitting).
-    need=""
-    ldd "$exe" 2>/dev/null | grep -q "libxkbcommon-x11.*not found" && need="$need libxkbcommon-x11"
-    ldd "$exe" 2>/dev/null | grep -q "libxkbcommon\.so.*not found" && need="$need libxkbcommon"
-    ldd "$exe" 2>/dev/null | grep -q "libxcb\.so.*not found" && need="$need libxcb"
-    command -v usbmuxd >/dev/null 2>&1 || need="$need usbmuxd"
-    if [ -n "$need" ]; then
-        if command -v pacman >/dev/null 2>&1; then
-            say "Installing$need (asks for your password)…"
-            sudo pacman -S --needed --noconfirm $need || say "Install them yourself: sudo pacman -S$need"
-        else
-            say "Install these with your package manager:$need"
-        fi
     fi
     (setsid "$exe" >/dev/null 2>&1 &) || "$exe" &
     ;;

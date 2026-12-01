@@ -14,6 +14,13 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 - In the command-line installer, arrow, Delete and Home keys in the password
   fields no longer end up in the password: the device's password is the one
   that was typed.
+- One install script per distribution, with the terminal installer as an
+  option (`curl … | sh -s -- --cli`) instead of a second script; both modes
+  first install `orchard` with its own install script.
+- What installing needs from the computer (usbmuxd, and the libraries for
+  the installer's window) is offered once, by `orchard setup --ask`, with
+  apt, dnf, pacman, zypper, apk or xbps, and only installed after you say
+  yes.
 - The installer's install command also installs `orchard`, the command line,
   in ~/.local/bin, for `orchard ssh-access` and `orchard shell`.
 - Plain `ssh` works for every device, with no SSH key of your own and after
@@ -27,6 +34,14 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
   computer gives access.
 - On Linux without usbmuxd, the graphical installer's connect screen says to
   install it too.
+
+### Command line
+
+- `orchard` installs and updates to the latest release instead of the
+  newest build of main (`--nightly` for that); its install script is
+  `https://github.com/OrchardLinux/tools/releases/latest/download/install.sh`.
+  An installed `orchard` that is as new or newer (a nightly) is kept, by the
+  script and by `orchard update`.
 
 ## [0.3.8] - 2026-12-01
 

@@ -216,16 +216,25 @@ pub enum Command {
         #[command(subcommand)]
         command: Option<DataCommand>,
     },
-    /// Replace this program with its newest build
-    Update,
+    /// Replace this program with its latest release
+    Update {
+        /// The newest build of main instead of the latest release
+        #[arg(long)]
+        nightly: bool,
+    },
     /// Show what this computer has of what orchard uses, and what each is
     /// needed for; changes nothing
     Doctor,
     /// Get one of the things doctor lists as missing; without a name, show
     /// them
     Setup {
-        /// What to get, as doctor names it: usb, podman, git, python
+        /// What to get, as doctor names it: usb, usbmuxd, window, podman,
+        /// git, python
         names: Vec<String>,
+        /// Only what is missing, after asking on the terminal (for the
+        /// install scripts; never fails)
+        #[arg(long)]
+        ask: bool,
     },
     /// Show the cache, or delete from it: downloaded files and build
     /// components

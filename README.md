@@ -7,12 +7,14 @@ For the whole Apple A-series platform: iPads and iPhones from A5 to A13.
 ## Install
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/OrchardLinux/tools/main/install.sh | sh
+curl -fsSL https://github.com/OrchardLinux/tools/releases/latest/download/install.sh | sh
 ```
 
-puts `orchard`, the command line, into `~/.local/bin`: the newest build of
-this repository's main branch that passed its tests, checked against its
-checksums. `orchard update` replaces it with a newer one later. Then, with
+puts `orchard`, the command line, into `~/.local/bin`: the latest release,
+checked against its checksums (`sh -s -- --nightly` takes the newest build of
+main instead). On Linux it then offers what this computer lacks for
+installing (usbmuxd), asking first. `orchard update` replaces it with a newer
+release later (`--nightly`: main). Then, with
 an iPad or iPhone connected, unlocked and trusted:
 
 ```sh
