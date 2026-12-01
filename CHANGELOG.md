@@ -9,10 +9,20 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 ## [Unreleased]
 
+## [0.3.9] - 2026-12-01
+
 ### Installer and launcher
 
 - The installer's install command also installs `orchard`, the command line,
   in ~/.local/bin, for `orchard ssh-access` and `orchard shell`.
+- After a reinstall, `ssh USER@172.16.42.1` works without a "host
+  identification has changed" refusal: an install with SSH, and
+  `orchard ssh-access` once signed in, forget the old system's host key.
+- On Linux the installer no longer fails with "permission denied" when it
+  first reaches the device's install system; it waits the moment until the
+  computer gives access.
+- On Linux without usbmuxd, the graphical installer's connect screen says to
+  install it too.
 
 ## [0.3.8] - 2026-12-01
 
