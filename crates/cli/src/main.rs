@@ -33,6 +33,7 @@ fn main() -> ExitCode {
     match &cli.command {
         args::Command::Install(a) => return commands::install::install(&cli.global, a),
         args::Command::Launch(a) => return commands::install::launch(&cli.global, a),
+        args::Command::Dfu { command: args::DfuCommand::Enter { wait }, .. } => return commands::install::dfu_enter(&cli.global, *wait),
         _ => {}
     }
     let result = match cli.command {

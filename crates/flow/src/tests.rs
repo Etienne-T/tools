@@ -1689,3 +1689,15 @@ fn the_buttons_follow_the_layout() {
     assert_eq!(recovery::buttons(Sequence::VolumeDownSide), ("Volume Down", "Power"));
     assert_eq!(recovery::buttons(Sequence::VolumeSequence), ("Volume Down", "Power"));
 }
+
+#[test]
+fn stopping_in_dfu_starts_nothing_there() {
+    // `orchard dfu enter`: the launcher's way into DFU mode, ending there.
+    let options = Options { stop_in_dfu: true, ..Default::default() };
+    let (flow, effects) = steps(App::Launcher, vec![Event::SetOptions(options), dfu(ipad6()), Event::Continue]);
+    assert!(matches!(flow.state, State::Found { mode: UsbMode::Dfu, .. }), "{:?}", flow.state);
+    assert!(!effects.iter().any(|e| matches!(e, Effect::ListEntries(_) | Effect::BootEntry(_))), "{effects:?}");
+    // Without it the launcher goes on to start what's installed.
+    let (flow, _) = steps(App::Launcher, vec![dfu(ipad6()), Event::Continue]);
+    assert!(matches!(flow.state, State::Launching { .. }), "{:?}", flow.state);
+}

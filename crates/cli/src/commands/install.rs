@@ -167,6 +167,7 @@ fn flow_options(access: Option<&str>, tool: &ToolFlags, busy_cpu: bool) -> Optio
         palera1n: if two { Palera1n::Two } else { Palera1n::Three },
         port_reset: (seconds > 0).then_some(seconds),
         busy_cpu: busy_cpu || orchard_runtime::flags::busy_cpu(),
+        stop_in_dfu: false,
     })
 }
 
@@ -2274,6 +2275,84 @@ pub fn launch(global: &Global, args: &LaunchArgs) -> ExitCode {
                     return finish(&mut out, Exit::Done, "done", "");
                 }
             }
+            _ => {}
+        }
+    }
+}
+
+/// `orchard dfu enter`: the launcher's way into DFU mode (iOS into recovery
+/// mode by itself, then the guided button steps), ending there without
+/// starting anything.
+pub fn dfu_enter(global: &Global, wait: u64) -> ExitCode {
+    guide_to_dfu(global, wait).1
+}
+
+/// The guided way into DFU mode; true when the device got there.
+pub(crate) fn guide_to_dfu(global: &Global, wait: u64) -> (bool, ExitCode) {
+    let mut out = Out { term: Term::new(None), json: global.json };
+    catch_interrupts();
+    let (handle, rx) = match start(App::Launcher, global, None, None, false, None, None, None, false) {
+        Ok(h) => h,
+        Err(e) => {
+            out.fail(format!("Couldn't start: {e}"));
+            return (false, finish(&mut out, Exit::Failed, "start", &e));
+        }
+    };
+    out.term.line(vec![s("Orchard", TITLE)]);
+    let send = |e: Event| {
+        let _ = handle.events.send(e);
+    };
+    // Nothing is started, so how it would be doesn't matter.
+    let options = orchard_flow::Options { stop_in_dfu: true, ..Default::default() };
+    send(Event::SetOptions(options));
+    let mut shared = Shared::new(App::Launcher, wait, global);
+    loop {
+        out.term.tick();
+        shared.tick(&mut out);
+        for event in shared.keys(&mut out) {
+            send(event);
+        }
+        let flow = match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(flow) => Some(flow),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => return (false, finish(&mut out, Exit::Failed, "driver", "the launcher stopped")),
+        };
+        if INTERRUPTS.load(Ordering::SeqCst) > 0 {
+            return (false, finish(&mut out, Exit::Interrupted, "interrupted", "Ctrl-C"));
+        }
+        let Some(flow) = flow else {
+            if let Some(code) = idle(&mut out, &shared.last, &mut shared.waiting, wait) {
+                return (false, code);
+            }
+            continue;
+        };
+        let first = match shared.see(&mut out, &flow) {
+            Next::Skip => continue,
+            Next::Exit(code) => return (false, code),
+            Next::Go { first } => first,
+        };
+        match &flow.state {
+            State::UsbAccessNeeded => {
+                if first {
+                    out.warn("This computer needs to allow USB access for the device. Approving it asks for your password.");
+                    send(Event::Continue);
+                }
+            }
+            State::Found { device, mode: UsbMode::Dfu | UsbMode::PwnedDfu, .. } => {
+                out.term.live(None);
+                out.event(json!({"event": "done", "dfu": device.name}));
+                out.ok(format!("{} in DFU mode", device.name));
+                return (true, finish(&mut out, Exit::Done, "done", ""));
+            }
+            State::Found { device, mode, restart, .. } if orchard_flow::rules::found(App::Launcher, &flow.options, device, *mode, *restart).can_continue => {
+                if first {
+                    out.term.live(None);
+                    out.ok(format!("{} {}", device.name, found_in(*mode)));
+                    send(Event::Continue);
+                }
+            }
+            State::Restarting { slow, .. } => shared.restarting(&mut out, *slow, first),
+            State::DfuAgain { device, why, .. } => shared.dfu_again(&mut out, &flow, device, *why, "", wait, first),
             _ => {}
         }
     }

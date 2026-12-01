@@ -45,11 +45,14 @@ pub struct Options {
     pub port_reset: Option<u8>,
     /// Linux only.
     pub busy_cpu: bool,
+    /// Bring the device into DFU mode and start nothing there (`orchard dfu
+    /// enter`, as palera1n -D).
+    pub stop_in_dfu: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { helper: None, start: None, palera1n: Palera1n::Three, port_reset: Some(10), busy_cpu: false }
+        Options { helper: None, start: None, palera1n: Palera1n::Three, port_reset: Some(10), busy_cpu: false, stop_in_dfu: false }
     }
 }
 

@@ -240,6 +240,14 @@ pub fn run(global: &Global, args: &Args) -> Result<Output> {
 
     // The one device in DFU mode, and the board its chip and board numbers name.
     // A session follows it from here on, at its port, with its lock.
+    // A device on USB that isn't in DFU mode yet: guided there first, as
+    // `orchard dfu enter` (on a terminal; JSON and scripts keep waiting).
+    if !global.json && std::io::IsTerminal::is_terminal(&std::io::stdout()) && find(global, Duration::ZERO).is_err_and(|e| e.code == Code::NoDevice) {
+        let other = orchard_usb::list().map_err(usb::error)?.iter().any(|d| matches!(d.mode, Mode::Normal | Mode::Recovery));
+        if other && !super::install::guide_to_dfu(global, args.wait).0 {
+            return Err(Error::new(Code::NoDevice, "the device did not reach DFU mode"));
+        }
+    }
     let found = find(global, Duration::from_secs(args.wait))?;
     // Where a board enters the boot ROM, the person brings the device into
     // pwned DFU mode; run waits for that, as install and launch do.

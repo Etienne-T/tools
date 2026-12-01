@@ -27,6 +27,7 @@ pub fn run(global: &Global, timeout: Duration, command: &DfuCommand) -> Result<O
     let mut dfu = session.dfu()?;
     let timeout = session.timeout(timeout)?;
     Ok(match command {
+        DfuCommand::Enter { .. } => unreachable!("main runs it: commands::install::dfu_enter"),
         DfuCommand::Status => dfu.status(timeout).map_err(usb::error)?.into(),
         DfuCommand::ClearStatus => {
             dfu.clear_status(timeout).map_err(usb::error)?;

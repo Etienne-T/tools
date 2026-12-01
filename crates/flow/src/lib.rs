@@ -1521,12 +1521,12 @@ fn update_plain(app: App, ctx: &Ctx, state: State, event: Event) -> (State, Vec<
         (_, E::SplitRunning { device, omarchy_gb }) => (S::Splitting { device, omarchy_gb, link: Link::Lost, reopened: true }, none()),
 
         // ---- A round into DFU mode ----
-        (S::DfuAgain { device: d, why, .. }, E::Attached { device, mode: UsbMode::Dfu }) if d.id == device.id => reached_dfu(app, carried(&d, device), why),
+        (S::DfuAgain { device: d, why, .. }, E::Attached { device, mode: UsbMode::Dfu }) if d.id == device.id => reached_dfu(app, ctx, carried(&d, device), why),
         // Pwned DFU mode starts an install or a system, never the helper.
         (S::DfuAgain { device: d, why, .. }, E::Attached { device, mode: UsbMode::PwnedDfu })
             if d.id == device.id && (app == App::Launcher || why.installs()) =>
         {
-            reached_dfu(app, carried(&d, device), why)
+            reached_dfu(app, ctx, carried(&d, device), why)
         }
         // Back in iOS (it restarted normally, or an attempt ended there):
         // into recovery mode again.
@@ -1543,8 +1543,8 @@ fn update_plain(app: App, ctx: &Ctx, state: State, event: Event) -> (State, Vec<
             (S::DfuAgain { device, why, seen: None, recovery: None, again }, none())
         }
         // Still in DFU mode after a start that didn't work: Start tries again.
-        (S::DfuAgain { device, why, seen: Some(UsbMode::Dfu), recovery: None, .. }, E::Continue) => reached_dfu(app, device, why),
-        (S::WaitPwned { device: d, why, .. }, E::Attached { device, mode: UsbMode::PwnedDfu }) if d.id == device.id => reached_dfu(app, carried(&d, device), why),
+        (S::DfuAgain { device, why, seen: Some(UsbMode::Dfu), recovery: None, .. }, E::Continue) => reached_dfu(app, ctx, device, why),
+        (S::WaitPwned { device: d, why, .. }, E::Attached { device, mode: UsbMode::PwnedDfu }) if d.id == device.id => reached_dfu(app, ctx, carried(&d, device), why),
         // iOS again after it had left: that try didn't work.
         (S::WaitPwned { device: d, why, failed, left, restarting }, E::Attached { device, mode: UsbMode::Normal }) if d.id == device.id => {
             // The installer's own restart is no try.
@@ -1604,7 +1604,7 @@ fn update_plain(app: App, ctx: &Ctx, state: State, event: Event) -> (State, Vec<
             to_dfu(device, Again::Split, ctx.at)
         }
         // Already in DFU when the next step would ask for it: take the step.
-        (S::NotPrepared { device: d }, E::Attached { device, mode: UsbMode::Dfu }) if d.id == device.id => reached_dfu(app, carried(&d, device), Again::Split),
+        (S::NotPrepared { device: d }, E::Attached { device, mode: UsbMode::Dfu }) if d.id == device.id => reached_dfu(app, ctx, carried(&d, device), Again::Split),
         (S::SplitDone { device: d, .. } | S::InstallFailed { device: d }, E::Attached { device, mode: UsbMode::Dfu | UsbMode::PwnedDfu }) if d.id == device.id => {
             install_from_dfu(carried(&d, device))
         }
@@ -1731,7 +1731,7 @@ fn go_on(app: App, ctx: &Ctx, device: Device, mode: UsbMode) -> (State, Vec<Effe
     // Starting a system, or the install from pwned DFU mode.
     if app == App::Launcher || mode == UsbMode::PwnedDfu {
         return match mode {
-            UsbMode::Dfu | UsbMode::PwnedDfu => reached_dfu(app, device, Again::Install),
+            UsbMode::Dfu | UsbMode::PwnedDfu => reached_dfu(app, ctx, device, Again::Install),
             _ => to_dfu(device, Again::Install, Some(mode)),
         };
     }
@@ -1744,7 +1744,7 @@ fn go_on(app: App, ctx: &Ctx, device: Device, mode: UsbMode) -> (State, Vec<Effe
         }
         // Out of DFU mode it can't: the user restarts it.
         (_, Some(Helper::Dopamine)) => (State::Found { device, mode, confirm_skip: false, restart: true }, Vec::new()),
-        (UsbMode::Dfu, Some(_)) => reached_dfu(app, device, Again::Prepare),
+        (UsbMode::Dfu, Some(_)) => reached_dfu(app, ctx, device, Again::Prepare),
         (_, Some(_)) => to_dfu(device, Again::Prepare, Some(mode)),
     }
 }
@@ -1784,7 +1784,11 @@ fn to_dfu(device: Device, why: Again, at: Option<UsbMode>) -> (State, Vec<Effect
 }
 
 /// DFU mode is reached: what the round was for.
-fn reached_dfu(app: App, device: Device, why: Again) -> (State, Vec<Effect>) {
+fn reached_dfu(app: App, ctx: &Ctx, device: Device, why: Again) -> (State, Vec<Effect>) {
+    // `orchard dfu enter`: DFU mode is where it ends; nothing starts there.
+    if ctx.options.stop_in_dfu {
+        return (State::Found { device, mode: UsbMode::Dfu, confirm_skip: false, restart: false }, Vec::new());
+    }
     if app == App::Launcher {
         return launch(device);
     }

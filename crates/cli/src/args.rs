@@ -328,6 +328,13 @@ fn number(text: &str) -> Result<u64, String> {
 
 #[derive(Subcommand)]
 pub enum DfuCommand {
+    /// Bring the connected device into DFU mode, as palera1n -D: from iOS
+    /// through recovery mode, then the button steps; starts nothing there
+    Enter {
+        /// Seconds to wait for the device; 0 waits for ever
+        #[arg(long, default_value = "0")]
+        wait: u64,
+    },
     /// Read the DFU status and state
     Status,
     /// Clear an error status; the device returns to idle
