@@ -13,9 +13,12 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 - The installer's install command also installs `orchard`, the command line,
   in ~/.local/bin, for `orchard ssh-access` and `orchard shell`.
-- After a reinstall, `ssh USER@172.16.42.1` works without a "host
-  identification has changed" refusal: an install with SSH, and
-  `orchard ssh-access` once signed in, forget the old system's host key.
+- Plain `ssh` works for every device, with no SSH key of your own and after
+  any number of reinstalls: an install with SSH (and `orchard ssh-access`)
+  gives the device a short name, `ssh tablet@ipad`, then `ipad-2`,
+  `iphone`, kept for that device through reinstalls, in
+  `~/.ssh/orchard.conf`. `ssh tablet@172.16.42.1` reaches the one device
+  that is connected.
 - On Linux the installer no longer fails with "permission denied" when it
   first reaches the device's install system; it waits the moment until the
   computer gives access.

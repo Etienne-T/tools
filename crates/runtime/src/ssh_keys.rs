@@ -20,6 +20,11 @@ pub fn key_line(line: &str) -> Option<String> {
 }
 
 /// Orchard's private key for this computer, made once.
+/// Orchard's SSH directory in the cache (its key made on first use).
+pub fn directory(cache: &Path) -> Result<PathBuf> {
+    Ok(identity(cache)?.with_file_name(""))
+}
+
 fn identity(cache: &Path) -> Result<PathBuf> {
     let dir = cache.join("private/ssh");
     std::fs::create_dir_all(&dir)?;
@@ -102,26 +107,6 @@ pub fn installed(cache: &Path, user: &str, unit: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// Drops the user's own known host key for 172.16.42.1 (`ssh-keygen -R`,
-/// which also finds hashed entries): every install gives the system new host
-/// keys at that same address, and ssh refuses a host whose key changed.
-/// Nothing to drop, or no ssh-keygen, is fine.
-pub fn forget_usb_host() {
-    let Some(home) = std::env::var_os("HOME") else { return };
-    forget_usb_host_in(&Path::new(&home).join(".ssh/known_hosts"));
-}
-
-fn forget_usb_host_in(hosts: &Path) {
-    if hosts.is_file() {
-        let _ = std::process::Command::new("ssh-keygen")
-            .args(["-R", "172.16.42.1", "-f"])
-            .arg(hosts)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-    }
-}
-
 /// The keys to import: Orchard's own, then the user's, each once.
 pub fn keys(cache: &Path) -> Result<Vec<String>> {
     let mut out = Vec::new();
@@ -196,21 +181,6 @@ mod tests {
         assert!(first[0].starts_with("ssh-ed25519 ") && !first[0].contains("orchard"));
         assert_eq!(keys(&cache).unwrap()[0], first[0], "the key is made once");
         std::fs::remove_dir_all(&cache).unwrap();
-    }
-
-    #[test]
-    fn a_new_system_drops_only_the_old_usb_host_key() {
-        if std::process::Command::new("ssh-keygen").arg("-?").output().is_err() {
-            return;
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let hosts = dir.path().join("known_hosts");
-        let key = "AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
-        std::fs::write(&hosts, format!("172.16.42.1 ssh-ed25519 {key}\nexample.org ssh-ed25519 {key}\n")).unwrap();
-        forget_usb_host_in(&hosts);
-        let left = std::fs::read_to_string(&hosts).unwrap();
-        assert!(!left.contains("172.16.42.1"), "{left}");
-        assert!(left.contains("example.org"), "{left}");
     }
 
 }
