@@ -108,21 +108,6 @@ impl Failure {
     }
 }
 
-/// Tries `open` again while it is denied, for up to `wait`: on Linux the
-/// device appears a moment before udev gives the user's account access to
-/// it (the rule's uaccess tag), and the first open is refused.
-fn denied_a_while<T>(mut open: impl FnMut() -> Result<T, Fault>, wait: Duration) -> Result<T, Fault> {
-    let until = std::time::Instant::now() + wait;
-    loop {
-        match open() {
-            Err(f) if f.kind == Kind::Denied && std::time::Instant::now() < until => {
-                std::thread::sleep(Duration::from_millis(200));
-            }
-            other => return other,
-        }
-    }
-}
-
 fn usb(action: &'static str, fault: Fault) -> Failure {
     Failure::Usb(Error { action, kind: fault.kind, detail: fault.detail })
 }
@@ -281,7 +266,7 @@ impl Session {
     /// Opens the receiver of the install system that `device` is, checking
     /// its ECID before claiming it.
     pub fn open(device: &Device) -> Result<Session, Failure> {
-        let (out, input) = denied_a_while(|| usb_link::open(device), Duration::from_secs(5))
+        let (out, input) = crate::error::denied_a_while(|| usb_link::open(device))
             .map_err(|f| usb("opening the install system", f))?;
         Ok(Session::new(out, input))
     }
@@ -449,7 +434,7 @@ mod usb_link {
         if ecid.is_none() || ecid != device.identity.ecid {
             return Err(Fault::new(Kind::WrongMode, "this install system belongs to another device"));
         }
-        let opened = info.open().wait()?;
+        let opened = crate::error::open_device(&info)?;
         let config = opened.active_configuration().map_err(|e| Fault::new(Kind::Other, e.to_string()))?;
         let mut found = None;
         for setting in config.interface_alt_settings() {

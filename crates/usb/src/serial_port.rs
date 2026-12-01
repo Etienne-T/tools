@@ -23,7 +23,7 @@ pub(crate) fn open(device: &Device, function: Function) -> Result<Tty, Fault> {
             format!("no serial port for the device at {}", device.location),
         )
     })?;
-    Tty::open(&path)
+    crate::error::denied_a_while(|| Tty::open(&path))
 }
 
 #[cfg(not(unix))]

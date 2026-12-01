@@ -9,6 +9,15 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 ## [Unreleased]
 
+## [0.3.10] - 2026-12-01
+
+### Installer and launcher
+
+- On Linux, starting or installing no longer fails with "permission denied"
+  when the device moves to its next stage (DFU, Pongo, m1n1, the install
+  system, its serial console): Orchard waits the moment until the computer
+  gives access, instead of failing the whole attempt.
+
 ## [0.3.9] - 2026-12-01
 
 ### Installer and launcher

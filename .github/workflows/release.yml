@@ -162,6 +162,12 @@ jobs:
           ORCHARD_TEST_DATA: ${{ github.workspace }}/orchard-data
         run: cargo test --workspace
 
+      # The install scripts as Omarchy A and Minimal Linux stamp them, run with
+      # stand-ins: a broken template or stamp.py stops here, not in a release.
+      - name: Try the install scripts
+        timeout-minutes: 2
+        run: packaging/test-install-scripts.sh
+
       # A pull request: the command line's smoke test on the debug build.
       # Main and tags try the release build (the build jobs).
       - name: Try the command line
