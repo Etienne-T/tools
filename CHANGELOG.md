@@ -40,6 +40,8 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 - `orchard` installs and updates to the latest release instead of the
   newest build of main (`--nightly` for that); its install script is
   `https://github.com/OrchardLinux/tools/releases/latest/download/install.sh`.
+  An installed `orchard` that is as new or newer (a nightly) is kept, by the
+  script and by `orchard update`.
 
 ## [0.3.8] - 2026-12-01
 
@@ -55,9 +57,6 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 ### Command line
 
-- `orchard` installs and updates to the latest release, not the newest build
-  of main (`--nightly` for that), from
-  `https://github.com/OrchardLinux/tools/releases/latest/download/install.sh`.
 - `orchard run hardware-check` builds and boots one of orchard's examples by
   name, without cloning orchard; `orchard build NAME` builds it. A directory
   of that name in the current folder still wins (`./NAME` always means it),
