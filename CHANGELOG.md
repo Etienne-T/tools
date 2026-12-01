@@ -16,6 +16,8 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
   `Firmware/N841_CallanFirmware.im4p`): without it the XR's speakers stay
   silent under Linux.
 
+## [0.3.14] - 2026-12-02
+
 ### Installer and launcher
 
 - On iOS 12 to 14 (A7 to A11) the storage split no longer waits forever at
