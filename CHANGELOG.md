@@ -9,6 +9,15 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 ## [Unreleased]
 
+### Installer and launcher
+
+- On iOS 12 to 14 (A7 to A11) the storage split no longer waits forever at
+  "Starting your iPad": checkra1n's start now brings its loader and SSH
+  server into iOS, which the split goes through. It runs checkra1n 0.12.4
+  for this, as `orchard resize --checkra1n` does too; the 0.1337.3 used so
+  far booted iOS without them. On an Apple silicon Mac this checkra1n needs
+  Rosetta, and the run says so when it is missing.
+
 ## [0.3.13] - 2026-12-02
 
 ### Command line

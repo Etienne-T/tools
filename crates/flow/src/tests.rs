@@ -1055,6 +1055,20 @@ fn palera1n_pins_cover_every_supported_host() {
     assert!(assets::PALERA1N_RELEASE.ends_with("v3.0.0-beta.4"));
 }
 
+/// The access route needs checkra1n's loader and SSH server in iOS: only
+/// 0.12.4 carries them, never the 0.1337.3 the launcher's start runs.
+#[test]
+fn the_checkra1n_access_route_runs_the_build_with_the_loader() {
+    for (os, arch) in [("macos", "aarch64"), ("macos", "x86_64"), ("linux", "aarch64"), ("linux", "x86_64")] {
+        let pin = assets::checkra1n_jailbreak_pin(os, arch).expect("pinned");
+        assert_eq!(pin.sha256.len(), 64);
+        assert!(pin.asset.contains(pin.sha256), "checkra1n's download URLs carry the file's SHA-256");
+        assert!(pin.asset.contains("0.12.4") || pin.asset.ends_with("/checkra1n"));
+        assert_ne!(Some(pin.sha256), assets::checkra1n_pin(os, arch).map(|p| p.sha256));
+        assert_eq!(pin.beside.is_empty(), os == "linux", "the macOS app loads libfatman.dylib from beside it");
+    }
+}
+
 // ---- Waits, chain failures, other modes, records ----
 
 #[test]
