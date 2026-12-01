@@ -85,14 +85,32 @@ pub fn request() -> Result<()> {
     std::fs::write(&file, text)?;
     let desktop = std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some();
     let has = |tool: &str| Command::new("sh").args(["-c", &format!("command -v {tool}")]).output().is_ok_and(|o| o.status.success());
-    let elevate = if desktop && has("pkexec") {
-        "pkexec"
-    } else if has("sudo") {
-        "sudo"
-    } else {
+    // WSL sets DISPLAY (WSLg), but polkit has no session to authorise there:
+    // pkexec refuses even the right password. sudo in the terminal works.
+    let wsl = std::fs::read_to_string("/proc/version").is_ok_and(|v| is_wsl(&v));
+    let mut tools: Vec<&str> = Vec::new();
+    if desktop && !wsl && has("pkexec") {
+        tools.push("pkexec");
+    }
+    if has("sudo") {
+        tools.push("sudo");
+    }
+    if tools.is_empty() {
+        let _ = std::fs::remove_file(&file);
         return Err(Error::new(Code::NotFound, "USB access needs pkexec or sudo"));
-    };
-    let status = Command::new(elevate).args(["/bin/sh", "-c", &script(&file)]).status();
+    }
+    // pkexec first in a desktop session; when it fails (no polkit agent,
+    // authentication refused), sudo in the terminal gets its turn.
+    let mut status = None;
+    for tool in tools {
+        let s = Command::new(tool).args(["/bin/sh", "-c", &script(&file)]).status();
+        let ok = s.as_ref().is_ok_and(|s| s.success());
+        status = Some(s);
+        if ok {
+            break;
+        }
+    }
+    let status = status.expect("one tool was tried");
     let _ = std::fs::remove_file(&file);
     match status {
         Ok(s) if s.success() => Ok(()),
@@ -101,9 +119,21 @@ pub fn request() -> Result<()> {
     }
 }
 
+/// Whether `/proc/version` is a WSL kernel's.
+fn is_wsl(version: &str) -> bool {
+    let v = version.to_ascii_lowercase();
+    v.contains("microsoft") || v.contains("wsl")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wsl_is_told_apart_from_linux() {
+        assert!(is_wsl("Linux version 6.6.87.2-microsoft-standard-WSL2"));
+        assert!(!is_wsl("Linux version 6.12.0-arch1-1 (linux@archlinux)"));
+    }
 
     #[test]
     fn the_rule_covers_every_stage_and_the_port_reset() {

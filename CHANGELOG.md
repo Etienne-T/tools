@@ -9,6 +9,12 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 ## [Unreleased]
 
+### Installer and launcher
+
+- On Linux, allowing USB access no longer fails when the desktop's password
+  dialog can't authorise (WSL, sessions without a polkit agent): the terminal's
+  sudo asks instead. On WSL it asks there right away.
+
 ## [0.3.12] - 2026-12-01
 
 ### Command line
