@@ -85,17 +85,29 @@ pub fn file<'a>(images: &'a Images, name: &str) -> Result<&'a [u8]> {
 pub struct Restore {
     pub devicetree: Vec<u8>,
     pub trustcache: Vec<u8>,
+    /// The firmware iBoot loads before the kernel, each with the name of
+    /// the input it was built from, in the order it is sent.
+    pub firmware: Vec<(String, Vec<u8>)>,
     pub kernelcache: Vec<u8>,
 }
 
-/// From the chain's built files (`devicetree.img4`, `trustcache.img4` and
-/// the manifest they are signed with) and m1n1's Mach-O; the monitor stub
-/// goes in on the chips that load an iBEC.
+/// From the chain's built files (`devicetree.img4`, `trustcache.img4`, the
+/// firmware iBoot loads and the manifest they are signed with) and m1n1's
+/// Mach-O; the monitor stub goes in on the chips that load an iBEC.
 pub fn restore(chip: &Chip, images: &Images, macho: &[u8], stub: &[u8]) -> Result<Restore> {
     let stub = two_stage(chip).then_some(stub);
     Ok(Restore {
         devicetree: file(images, "devicetree.img4")?.to_vec(),
         trustcache: file(images, "trustcache.img4")?.to_vec(),
+        firmware: images
+            .iter()
+            .filter_map(|(name, bytes)| {
+                Some((
+                    crate::boot_firmware::loaded_name(name)?.to_owned(),
+                    bytes.clone(),
+                ))
+            })
+            .collect(),
         kernelcache: kernelcache::restore(macho, stub, file(images, "im4m.der")?)
             .context("wrapping m1n1 as a kernelcache")?,
     })
@@ -182,6 +194,18 @@ mod tests {
         let two = restore(&chip(&["iBSS", "iBEC"]), &images(), &[7; 300], b"stub").unwrap();
         assert_eq!(one.devicetree, b"device tree");
         assert_eq!(two.trustcache, b"trust");
+        assert!(one.firmware.is_empty());
+        let mut loading = images();
+        loading.insert(2, ("firmware-SIO.img4".into(), b"siof".to_vec()));
+        loading.insert(3, ("firmware-Other.img4".into(), b"other".to_vec()));
+        let loads = restore(&chip(&["iBSS"]), &loading, &[7; 300], b"").unwrap();
+        assert_eq!(
+            loads.firmware,
+            [
+                ("SIO".into(), b"siof".to_vec()),
+                ("Other".into(), b"other".to_vec())
+            ]
+        );
         assert!(two.kernelcache.len() > one.kernelcache.len());
         let mut lacking = images();
         lacking.retain(|(name, _)| name != "trustcache.img4");

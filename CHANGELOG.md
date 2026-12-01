@@ -9,6 +9,19 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 ## [Unreleased]
 
+### Command line
+
+- Booting Linux on the iPhone XR now starts its SmartIO coprocessor. The
+  patched iBoot is given SmartIO's firmware from the phone's IPSW before
+  m1n1, as iBoot loads it on iOS. Any board whose data lists firmware for
+  iBoot to load gets the same; the boot log shows a line for each one
+  sent.
+
+### Installer and launcher
+
+- The launcher's iPhone XR boot starts the SmartIO coprocessor as well,
+  as the command line's does.
+
 ## [0.3.11] - 2026-12-01
 
 ### Command line

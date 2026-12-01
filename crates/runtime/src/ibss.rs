@@ -205,7 +205,8 @@ fn wait_marked(session: &mut Session<Host>, deadline: Instant, when: &str) -> Re
 }
 
 /// The patched iBoot shows up in recovery mode and takes the device tree,
-/// the trust cache and m1n1 as its restore kernel.
+/// the trust cache, the firmware it loads on iOS (such as SmartIO's) and m1n1
+/// as its restore kernel.
 fn restore_kernel(session: &mut Session<Host>, restore: &pack::Restore, say: &mut dyn FnMut(&str)) -> Result<()> {
     say("Waiting for the patched iBoot");
     session.wait_for(Mode::Recovery, Duration::from_secs(60))?;
@@ -225,6 +226,12 @@ fn restore_kernel(session: &mut Session<Host>, restore: &pack::Restore, say: &mu
     say("Sending the trust cache");
     recovery.send(&restore.trustcache, session.timeout(Duration::from_secs(60))?).map_err(usb::error)?;
     acknowledged(recovery.command("firmware", session.timeout(Duration::from_secs(10))?).map_err(usb::error)?, "firmware")?;
+    // As iBoot loads them on iOS (`IsLoadedByiBoot`), each as the trust cache.
+    for (name, image) in &restore.firmware {
+        say(&format!("Sending the {name} firmware"));
+        recovery.send(image, session.timeout(Duration::from_secs(60))?).map_err(usb::error)?;
+        acknowledged(recovery.command("firmware", session.timeout(Duration::from_secs(10))?).map_err(usb::error)?, "firmware")?;
+    }
     say("Sending m1n1");
     recovery.send(&restore.kernelcache, session.timeout(Duration::from_secs(120))?).map_err(usb::error)?;
     say("Starting m1n1");
