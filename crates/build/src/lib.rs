@@ -8,6 +8,7 @@
 pub mod components;
 pub mod contract;
 pub mod distro;
+pub mod examples;
 pub mod explain;
 pub mod inputs;
 pub mod json;

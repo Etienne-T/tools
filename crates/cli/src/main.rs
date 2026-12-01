@@ -37,12 +37,14 @@ fn main() -> ExitCode {
     }
     let result = match cli.command {
         args::Command::Install(_) | args::Command::Launch(_) => unreachable!("handled above"),
-        args::Command::Build(args) => commands::build::build(&cli.global, &args),
+        args::Command::Build(args) => args
+            .locate(&cli.global, &|line| eprintln!("{line}"))
+            .and_then(|args| commands::build::build(&cli.global, &args)),
         args::Command::Inputs(args) => commands::build::inputs(&cli.global, &args),
         args::Command::ComponentKeys { output, platform } => {
             commands::build::component_keys(&cli.global, &output, &platform)
         }
-        args::Command::Run(args) => commands::run::run(&cli.global, &args),
+        args::Command::Run(args) => args.locate(&cli.global).and_then(|args| commands::run::run(&cli.global, &args)),
         args::Command::Resize(args) => commands::resize::run(&cli.global, &args),
         args::Command::UsbmuxProxy { port, udid } => commands::resize::usbmux_proxy(port, &udid),
         args::Command::NetProxy { interface, host, port } => commands::remote::net_proxy(&interface, &host, port),

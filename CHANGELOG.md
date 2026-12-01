@@ -21,6 +21,13 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
   asking for a replug: without it, no device running iOS answers or shows
   "Trust This Computer".
 
+### Command line
+
+- `orchard run hardware-check` builds and boots one of orchard's examples by
+  name, without cloning orchard; `orchard build NAME` builds it. A directory
+  of that name in the current folder still wins (`./NAME` always means it),
+  and an unknown name lists the examples.
+
 ## [0.3.7] - 2026-12-01
 
 ### Installer and launcher
