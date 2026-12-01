@@ -498,9 +498,11 @@ impl Executor {
     }
 
     /// The board data (orchard's `devices/`, `chips/`, `platforms/` …): the
-    /// directory given with `--data`, else the release's own, unpacked once
-    /// into the cache under its hash; releases that don't ship it yet fall
-    /// back to the cached copy of orchard's main branch.
+    /// directory given with `--data`; else, installing from a distribution's
+    /// release, the board data of the orchard release it was built on, so the
+    /// routes and recipes match the kernel and boot files it installs; else
+    /// (the launcher, or a release that names none) orchard's newest
+    /// release's. Each is unpacked once into the cache under its hash.
     pub fn data(&self) -> Result<PathBuf> {
         let mut slot = self.data.lock().expect("data lock");
         if let Some(dir) = slot.as_ref() {
@@ -508,13 +510,23 @@ impl Executor {
         }
         let dir = match &self.explicit_data {
             Some(dir) => dir.clone(),
-            None => match Some(self.orchard_tools()?.board_data) {
-                Some(receipt) => self.board_data(&receipt)?,
-                None => {
-                    let store = orchard_cache::store::Store::open(Some(&self.cache.join("store")))?;
-                    orchard_boards::data::board_data::resolve(None, &store)?.dir
-                }
-            },
+            None => {
+                let built_on = match self.index.is_empty() {
+                    true => None,
+                    false => self.release()?.board_data,
+                };
+                let receipt = match built_on {
+                    Some(receipt) => receipt,
+                    None => {
+                        if !self.index.is_empty() {
+                            eprintln!("board data: the release names no orchard release it was built on; using orchard's newest");
+                        }
+                        self.orchard_tools()?.board_data
+                    }
+                };
+                eprintln!("board data: {}", receipt.url);
+                self.board_data(&receipt)?
+            }
         };
         *slot = Some(dir.clone());
         Ok(dir)
@@ -852,6 +864,66 @@ mod tests {
         let wrong = other.release().unwrap().platform_for("aa1").unwrap().layer.clone();
         std::fs::write(&layer, b"a layer built here").unwrap();
         assert_eq!(other.download(&wrong).unwrap_err().code, Code::Format);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two releases built on different orchard releases each install with
+    /// the board data of their own; one that names none takes orchard's
+    /// newest, and `--data` stays above both.
+    #[test]
+    fn board_data_comes_from_the_orchard_release_a_release_is_built_on() {
+        let dir = std::env::temp_dir().join(format!("built-on-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let data = |orchard: &str| -> Receipt {
+            let archive = gz(&[
+                Entry { path: "devices/aa1/device.toml", mode: 0o644, data: orchard.as_bytes() },
+                Entry { path: "routes.toml", mode: 0o644, data: orchard.as_bytes() },
+            ]);
+            let path = dir.join(format!("board-data-{orchard}.tar.gz"));
+            std::fs::write(&path, &archive).unwrap();
+            Receipt { url: format!("file://{}", path.display()), bytes: archive.len() as u64, sha256: hex(&Sha256::digest(&archive)), expanded_bytes: None }
+        };
+        let entry = |name: &str| format!("url = \"https://example.invalid/{name}\"\nbytes = 10\nsha256 = \"{}\"\n", "0".repeat(64));
+        let receipt = |r: &Receipt| format!("url = \"{}\"\nbytes = {}\nsha256 = \"{}\"\n", r.url, r.bytes, r.sha256);
+        let release = |name: &str, board_data: Option<&Receipt>| {
+            let mut manifest = format!(
+                "schema = 2\nkind = \"orchard.install\"\nname = \"Distro\"\nversion = \"1\"\n[root]\n{}[root.map]\n{}[install_tools]\n{}\
+                 [platforms.wide]\nboards = [\"aa1\"]\n[platforms.wide.layer]\n{}",
+                entry("root"),
+                entry("map"),
+                entry("tools"),
+                entry("platform-wide.tar.gz")
+            );
+            if let Some(r) = board_data {
+                manifest += &format!("[board_data]\n{}", receipt(r));
+            }
+            let path = dir.join(name);
+            std::fs::write(&path, manifest).unwrap();
+            path
+        };
+        let executor = |explicit: Option<&Path>, manifest: Option<&Path>| {
+            let (events, _) = std::sync::mpsc::channel();
+            let e = Executor::new(explicit, &dir.join("cache"), events);
+            let e = match manifest {
+                Some(m) => e.with_local_release(m).unwrap(),
+                None => e,
+            };
+            *e.tools.lock().unwrap() = Some(crate::orchard_tools::Tools { pongo: data("newest"), m1n1: data("newest"), board_data: data("newest") });
+            e
+        };
+        let read = |e: &Executor| std::fs::read_to_string(e.data().unwrap().join("devices/aa1/device.toml")).unwrap();
+        let (older, newer) = (data("0.3.17"), data("0.3.19"));
+        let on_older = release("older.toml", Some(&older));
+        let on_newer = release("newer.toml", Some(&newer));
+        assert_eq!(read(&executor(None, Some(&on_older))), "0.3.17");
+        assert_eq!(read(&executor(None, Some(&on_newer))), "0.3.19");
+        // A release that names no orchard release, and the launcher (no release).
+        assert_eq!(read(&executor(None, Some(&release("unnamed.toml", None)))), "newest");
+        assert_eq!(read(&executor(None, None)), "newest");
+        // --data (ORCHARD_DATA) is used as given.
+        let given = dir.join("given");
+        assert_eq!(executor(Some(&given), Some(&on_older)).data().unwrap(), given);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
