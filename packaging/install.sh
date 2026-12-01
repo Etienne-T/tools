@@ -16,6 +16,8 @@
 set -eu
 BASE=${ORCHARD_RELEASE_URL:-@BASE@}
 CLI_SCRIPT=${ORCHARD_CLI_SCRIPT:-@CLI@}
+# orchard, the command line (ssh-access, shell, update), in ~/.local/bin.
+TOOLS_SCRIPT=${ORCHARD_TOOLS_SCRIPT:-https://raw.githubusercontent.com/OrchardLinux/tools/main/install.sh}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -30,6 +32,13 @@ at_least() {
         n = split(a, x, "."); m = split(b, y, "."); if (m > n) n = m
         for (i = 1; i <= n; i++) { if (x[i] + 0 > y[i] + 0) exit 0; if (x[i] + 0 < y[i] + 0) exit 1 }
         exit 0 }'
+}
+
+# The command line beside the apps, for what they don't do (orchard
+# ssh-access, orchard shell). Its failure keeps the installer.
+orchard_cli() {
+    curl -fsSL -o "$work/install-orchard.sh" "$TOOLS_SCRIPT" && sh "$work/install-orchard.sh" ||
+        say "Couldn't install orchard, the command line; the installer works without it."
 }
 
 cli() {
@@ -63,6 +72,7 @@ Darwin)
         ditto -x -k "$work/launcher.zip" "$HOME/Applications"
         say "Installed Orchard, the launcher, in ~/Applications."
     fi
+    orchard_cli
     open "$HOME/Applications/Install @NAME@.app"
     ;;
 Linux)
@@ -102,6 +112,7 @@ Linux)
         say "Installed Orchard, the launcher, as $launcher."
         command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$share/applications" >/dev/null 2>&1 || true
     fi
+    orchard_cli
     # What the installer needs from the system: the window's libraries (an
     # Omarchy desktop has them) and usbmuxd (the iPad's connection while splitting).
     need=""
