@@ -85,6 +85,11 @@ impl Access {
             OsVersion::AtLeast15 | OsVersion::Unknown => {
                 let reaching: Vec<_> = self.versions.iter().filter(|(_, to)| to.is_none_or(|to| to >= FIFTEEN)).collect();
                 match reaching.as_slice() {
+                    // Unanswered, on a chip whose routes all end below 15
+                    // (the A7: checkra1n alone): the version may still fit,
+                    // so the question is asked rather than the device turned
+                    // away before it can be.
+                    [] if os == OsVersion::Unknown && !self.versions.is_empty() => Fit::Later,
                     [] => Fit::No,
                     ranges if ranges.iter().any(|(_, to)| to.is_none()) => Fit::Yes,
                     _ => Fit::Later,
