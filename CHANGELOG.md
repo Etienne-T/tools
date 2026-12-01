@@ -9,6 +9,8 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 ## [Unreleased]
 
+## [0.3.13] - 2026-12-02
+
 ### Command line
 
 - A RAM payload's `orchard.toml` can name the static tools it carries
