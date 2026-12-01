@@ -15,6 +15,12 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
   ("orchard 0.3.14 is installed (was 0.3.11)") instead of a build's commit,
   and gets past a moment's server error from GitHub, which stopped it with
   "http status: 500". `--nightly` still names the build.
+- Firmware recipes can take the speaker protection firmware of the iPhone
+  XR's audio codec from the IPSW (`cs42l75-clp@1`, from
+  `Firmware/N841_CallanFirmware.im4p`): without it the XR's speakers stay
+  silent under Linux.
+
+## [0.3.14] - 2026-12-02
 
 ### Installer and launcher
 
