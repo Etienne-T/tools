@@ -11,6 +11,9 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 ### Installer and launcher
 
+- In the command-line installer, arrow, Delete and Home keys in the password
+  fields no longer end up in the password: the device's password is the one
+  that was typed.
 - The installer's install command also installs `orchard`, the command line,
   in ~/.local/bin, for `orchard ssh-access` and `orchard shell`.
 - Plain `ssh` works for every device, with no SSH key of your own and after
