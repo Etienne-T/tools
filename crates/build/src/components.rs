@@ -24,8 +24,105 @@ pub const TOOLS: [&str; 10] = [
 ];
 
 /// Static tools a tools directory may hold besides: payloads take them
-/// where they are there.
+/// where they are there. Tools with a RAM tools list also bring every tool
+/// it names; this list is for published tools from before it.
 pub const OPTIONAL_TOOLS: [&str; 3] = ["sfdisk", "orchard-disk-usb", "orchard-warm-restart"];
+
+/// orchard's list of the static tools a RAM payload carries, where each
+/// goes in its root and with which mode, published beside the tools
+/// (`boot/initramfs/recovery/ram-tools.toml` in orchard).
+pub const RAM_TOOLS: &str = "ram-tools.toml";
+
+/// The RAM tools of orchard releases that publish no RAM tools list, and
+/// where they go. Kept only as the fallback for those: the list decides
+/// for every newer one, so a new RAM tool needs no change here. `sfdisk`
+/// and `orchard-warm-restart` where the tools have them.
+const FALLBACK_RAM_TOOLS: [(&str, &str); 7] = [
+    ("dropbear", "usr/sbin/dropbear"),
+    ("dropbearkey", "usr/bin/dropbearkey"),
+    ("wpa_supplicant", "usr/sbin/wpa_supplicant"),
+    ("wpa_cli", "usr/bin/wpa_cli"),
+    ("iw", "usr/sbin/iw"),
+    ("sfdisk", "usr/sbin/sfdisk"),
+    ("orchard-warm-restart", "usr/sbin/orchard-warm-restart"),
+];
+
+/// A static tool a RAM payload carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RamTool {
+    /// Its file in the tools directory.
+    pub name: String,
+    /// Where it goes in the RAM root.
+    pub path: String,
+    pub mode: u32,
+}
+
+/// The static tools a RAM payload carries from the tools directory
+/// `tools`: exactly what its RAM tools list names, each of which has to be
+/// there; without a list (older orchard releases), those of the fallback
+/// list it holds.
+pub fn ram_tools(tools: &Path) -> Result<Vec<RamTool>> {
+    let list = tools.join(RAM_TOOLS);
+    if !list.is_file() {
+        return Ok(FALLBACK_RAM_TOOLS
+            .iter()
+            .filter(|(name, _)| tools.join(name).is_file())
+            .map(|(name, path)| RamTool {
+                name: (*name).to_owned(),
+                path: (*path).to_owned(),
+                mode: 0o755,
+            })
+            .collect());
+    }
+    let bad = |what: String| Error::new(Code::Format, what).context(list.display());
+    let document: toml::Table = toml::from_str(&crate::read_text(&list)?)
+        .map_err(|e| bad(format!("unreadable RAM tools list: {}", e.message())))?;
+    if document.get("schema").and_then(toml::Value::as_integer) != Some(1) {
+        return Err(bad(
+            "unknown RAM tools list schema; a newer orchard command line reads it".to_owned(),
+        ));
+    }
+    let entries = document
+        .get("tools")
+        .and_then(toml::Value::as_table)
+        .ok_or_else(|| bad("the RAM tools list has no [tools.NAME] tables".to_owned()))?;
+    let plain = |path: &str| {
+        !path.is_empty() && path.split('/').all(|part| !["", ".", ".."].contains(&part))
+    };
+    let mut listed = Vec::new();
+    for (name, entry) in entries {
+        let path = entry.get("path").and_then(toml::Value::as_str);
+        let mode = entry.get("mode").and_then(toml::Value::as_integer);
+        let (Some(path), Some(mode)) = (path, mode) else {
+            return Err(bad(format!(
+                "{name} in the RAM tools list needs a path and a mode"
+            )));
+        };
+        if !plain(name) || name.contains('/') || !plain(path) {
+            return Err(bad(format!(
+                "{name} in the RAM tools list: not a plain name and relative path"
+            )));
+        }
+        let Ok(mode @ 0..=0o777) = u32::try_from(mode) else {
+            return Err(bad(format!(
+                "{name} in the RAM tools list: mode beyond 0o777"
+            )));
+        };
+        if !tools.join(name).is_file() {
+            return Err(Error::new(
+                Code::NotFound,
+                format!("the RAM tools list names {name}, which the tools lack"),
+            )
+            .context(tools.display()));
+        }
+        listed.push(RamTool {
+            name: name.clone(),
+            path: path.to_owned(),
+            mode,
+        });
+    }
+    Ok(listed)
+}
 
 fn key_of(build: &Build, inputs: &[String]) -> Result<String> {
     let paths: Vec<&str> = inputs.iter().map(String::as_str).collect();
@@ -398,4 +495,118 @@ pub fn shared(build: &Build) -> Result<(PathBuf, PathBuf, PathBuf)> {
         None => build_tools(build, "arm64")?,
     };
     Ok((pongo(build)?, loader, tools))
+}
+
+#[cfg(test)]
+mod ram_tools_tests {
+    use super::*;
+
+    fn tools_directory(names: &[&str], list: Option<&str>) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for name in names {
+            std::fs::write(dir.path().join(name), name).unwrap();
+        }
+        if let Some(list) = list {
+            std::fs::write(dir.path().join(RAM_TOOLS), list).unwrap();
+        }
+        dir
+    }
+
+    const LIST: &str = r#"schema = 1
+[tools.dropbear]
+path = "usr/sbin/dropbear"
+mode = 0o755
+[tools.orchard-new]
+path = "usr/libexec/orchard/orchard-new"
+mode = 0o700
+"#;
+
+    #[test]
+    fn tools_with_a_list_give_exactly_what_it_names() {
+        // sfdisk is there and in the fallback list, but this list leaves it out.
+        let dir = tools_directory(
+            &["busybox", "dropbear", "sfdisk", "orchard-new"],
+            Some(LIST),
+        );
+        let tool = |name: &str, path: &str, mode| RamTool {
+            name: name.to_owned(),
+            path: path.to_owned(),
+            mode,
+        };
+        assert_eq!(
+            ram_tools(dir.path()).unwrap(),
+            [
+                tool("dropbear", "usr/sbin/dropbear", 0o755),
+                tool("orchard-new", "usr/libexec/orchard/orchard-new", 0o700),
+            ]
+        );
+        // A tool the list names has to be there.
+        std::fs::remove_file(dir.path().join("orchard-new")).unwrap();
+        let error = ram_tools(dir.path()).unwrap_err();
+        assert!(
+            error.message.contains("names orchard-new"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn tools_without_a_list_give_the_fallback_ones_they_have() {
+        let dir = tools_directory(
+            &["busybox", "dropbear", "dropbearkey", "iw", "orchard-new"],
+            None,
+        );
+        let placed: Vec<(String, String, u32)> = ram_tools(dir.path())
+            .unwrap()
+            .into_iter()
+            .map(|t| (t.name, t.path, t.mode))
+            .collect();
+        let expected = [
+            ("dropbear", "usr/sbin/dropbear"),
+            ("dropbearkey", "usr/bin/dropbearkey"),
+            ("iw", "usr/sbin/iw"),
+        ]
+        .map(|(n, p)| (n.to_owned(), p.to_owned(), 0o755));
+        assert_eq!(placed, expected);
+    }
+
+    #[test]
+    fn a_bad_list_is_refused() {
+        for (list, message) in [
+            (
+                "schema = 2\n[tools.a]\npath = \"usr/a\"\nmode = 0o755\n",
+                "schema",
+            ),
+            ("schema = 1\n", "no [tools.NAME]"),
+            (
+                "schema = 1\n[tools.a]\npath = \"usr/a\"\n",
+                "a path and a mode",
+            ),
+            (
+                "schema = 1\n[tools.a]\npath = \"../a\"\nmode = 0o755\n",
+                "relative path",
+            ),
+            (
+                "schema = 1\n[tools.a]\npath = \"/usr/a\"\nmode = 0o755\n",
+                "relative path",
+            ),
+            (
+                "schema = 1\n[tools.\"..\"]\npath = \"usr/a\"\nmode = 0o755\n",
+                "plain name",
+            ),
+            (
+                "schema = 1\n[tools.a]\npath = \"usr/a\"\nmode = 0o4755\n",
+                "beyond 0o777",
+            ),
+            (
+                "schema = 1\n[tools.a]\npath = \"usr/a\"\nmode = -1\n",
+                "beyond 0o777",
+            ),
+            ("schema = [", "unreadable"),
+        ] {
+            let dir = tools_directory(&["a"], Some(list));
+            let error = ram_tools(dir.path()).unwrap_err();
+            assert!(error.message.contains(message), "{list}: {}", error.message);
+        }
+    }
 }
