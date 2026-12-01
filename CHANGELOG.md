@@ -11,6 +11,10 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 ### Command line
 
+- A RAM payload's `orchard.toml` can name the static tools it carries
+  (`tools = ["dropbear", "dropbearkey", "iw"]` under `[payload]`), from
+  orchard's RAM tools list; a name the list lacks is refused with what it
+  has. Without the setting a payload carries every tool, as before.
 - The iPad 8's touch firmware can be made: firmware recipes can send a
   touch image in the small pieces the iPad 8's touch controller takes
   (`z2fw-from-mtfw@2`), and two more of its calibrations reach the

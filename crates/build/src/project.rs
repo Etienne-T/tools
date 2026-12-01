@@ -8,6 +8,9 @@
 //! transport = false               # leave the USB session helper out
 //! modules = true                  # stage the kernel's modules
 //! firmware = true                 # add the booted board's firmware at run
+//! tools = ["dropbear", "dropbearkey"]  # the static tools it carries, by their
+//!                                 # names in orchard's ram-tools.toml; without
+//!                                 # it, every tool that list names
 //!
 //! name = "minimal-linux"          # a distribution: its own script builds the release
 //! [release]
@@ -31,7 +34,7 @@ pub enum Project {
 }
 
 /// How a RAM payload is built.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Payload {
     /// The USB session helper (network, SSH) is part of the payload.
     pub transport: bool,
@@ -39,6 +42,9 @@ pub struct Payload {
     pub modules: bool,
     /// `run` adds the booted board's firmware.
     pub firmware: bool,
+    /// The static tools it carries (`tools`), by their names in orchard's
+    /// RAM tools list; `None`: every tool that list names.
+    pub tools: Option<Vec<String>>,
 }
 
 impl Default for Payload {
@@ -47,6 +53,7 @@ impl Default for Payload {
             transport: true,
             modules: false,
             firmware: false,
+            tools: None,
         }
     }
 }
@@ -139,18 +146,44 @@ pub fn read(directory: &Path) -> Result<Project> {
         .as_table()
         .ok_or_else(|| invalid(format!("{}: [{kind}] must be a table", path.display())))?;
     if kind == "payload" {
-        unknown(&path, table, &["transport", "modules", "firmware"])?;
+        unknown(&path, table, &["transport", "modules", "firmware", "tools"])?;
         let flag = |key: &str, default: bool| match table.get(key) {
             None => Ok(default),
             Some(value) => value
                 .as_bool()
                 .ok_or_else(|| invalid(format!("{}: {key} must be true or false", path.display()))),
         };
+        let named = || {
+            invalid(format!(
+                "{}: tools lists the static tools the payload carries, each once",
+                path.display()
+            ))
+            .hint(
+                "e.g. tools = [\"dropbear\", \"dropbearkey\"]: names from orchard's RAM tools \
+                 list (boot/initramfs/recovery/ram-tools.toml)",
+            )
+        };
+        let tools = match table.get("tools") {
+            None => None,
+            Some(value) => {
+                let mut names: Vec<String> = Vec::new();
+                for name in value.as_array().ok_or_else(named)? {
+                    match name.as_str().filter(|n| plain_name(n)) {
+                        Some(name) if !names.iter().any(|n| n == name) => {
+                            names.push(name.to_owned())
+                        }
+                        _ => return Err(named()),
+                    }
+                }
+                Some(names)
+            }
+        };
         let defaults = Payload::default();
         return Ok(Project::Payload(Payload {
             transport: flag("transport", defaults.transport)?,
             modules: flag("modules", defaults.modules)?,
             firmware: flag("firmware", defaults.firmware)?,
+            tools,
         }));
     }
     unknown(&path, table, &["build", "selects-platform", "inputs"])?;
@@ -589,8 +622,40 @@ mod tests {
             transport: false,
             modules: true,
             firmware: false,
+            tools: None,
         };
         assert_eq!(read(dir.path()).unwrap(), Project::Payload(expected));
+    }
+
+    #[test]
+    fn a_payload_names_the_static_tools_it_carries() {
+        let tools = |text: &str| match read(project(text).path()) {
+            Ok(Project::Payload(payload)) => Ok(payload.tools),
+            Ok(other) => panic!("{other:?}"),
+            Err(error) => Err(error.message),
+        };
+        // Without the setting, every tool of orchard's list; empty, none.
+        assert_eq!(tools("name = \"x\"\n[payload]\n"), Ok(None));
+        assert_eq!(
+            tools("name = \"x\"\n[payload]\ntools = []\n"),
+            Ok(Some(vec![]))
+        );
+        assert_eq!(
+            tools("name = \"x\"\n[payload]\ntools = [\"dropbear\", \"iw\"]\n"),
+            Ok(Some(vec!["dropbear".to_owned(), "iw".to_owned()]))
+        );
+        for bad in [
+            "tools = \"iw\"",
+            "tools = [1]",
+            "tools = [\"../iw\"]",
+            "tools = [\"iw\", \"iw\"]",
+        ] {
+            let error = tools(&format!("name = \"x\"\n[payload]\n{bad}\n")).unwrap_err();
+            assert!(
+                error.contains("tools lists the static tools"),
+                "{bad}: {error}"
+            );
+        }
     }
 
     #[test]

@@ -19,6 +19,7 @@ name = "minimal-boot"      # a RAM payload: init and rootfs/ beside this file
 transport = false          # leave the USB session helper out (default: in)
 modules = true             # stage the kernel's modules (default: no)
 firmware = true            # the board's firmware is added when it is run
+tools = []                 # the static tools it carries (default: all)
 ```
 
 ```toml
@@ -27,6 +28,15 @@ name = "minimal-linux"     # a distribution: its own script builds the release
 build = "tools/build.py"   # relative to this file
 selects-platform = true    # the script takes --platform
 ```
+
+`tools` names the static tools a payload carries besides BusyBox, by their
+names in orchard's RAM tools list (`boot/initramfs/recovery/ram-tools.toml`,
+published with the tools), which says where each goes and with which mode;
+e.g. `tools = ["dropbear", "dropbearkey", "iw", "wpa_supplicant"]`. A name the
+list lacks is refused. Without `tools` a payload carries every tool the list
+names. With the USB session helper (`transport`, on by default) `tools` has to
+name `dropbear` and `dropbearkey`. A file under the project's `rootfs/` at a
+tool's path still takes its place.
 
 A directory without `orchard.toml` is a payload with the defaults. One with
 only the older `payload.toml` or `distro.toml` is refused.
