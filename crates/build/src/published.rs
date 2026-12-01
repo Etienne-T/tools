@@ -11,7 +11,7 @@
 //! asset, checks it and uses it. Any other key, no network, or
 //! `ORCHARD_PUBLISHED=off` (`ORCHARD_KERNEL=local` for kernels only): it is
 //! built here.
-use crate::components::{OPTIONAL_TOOLS, TOOLS};
+use crate::components::{ram_tools, OPTIONAL_TOOLS, RAM_TOOLS, TOOLS};
 use crate::platform::descriptor;
 use crate::{json, recipes, Build, RELEASES};
 use orchard_cache::component::Key;
@@ -264,31 +264,41 @@ pub fn tools(build: &Build) -> Result<Option<PathBuf>> {
         "static tools",
         &shared_keys(build)?.1,
         &|keys| keys["shared"].get("tools").cloned(),
-        &|archive, stage| {
-            let unpacked = tempfile::Builder::new()
-                .prefix("published-")
-                .tempdir_in(stage)?;
-            extract(archive, "components/boot/", unpacked.path())?;
-            for name in TOOLS {
-                let tool = unpacked.path().join(name);
-                if !tool.is_file() {
-                    return Err(Error::new(
-                        Code::Format,
-                        format!("the published tools lack {name}"),
-                    ));
-                }
-                std::fs::rename(&tool, stage.join(name)).context(tool.display())?;
-            }
-            // Tools a newer orchard adds, where the published ones have them.
-            for name in OPTIONAL_TOOLS {
-                let tool = unpacked.path().join(name);
-                if tool.is_file() {
-                    std::fs::rename(&tool, stage.join(name)).context(tool.display())?;
-                }
-            }
-            Ok(())
-        },
+        &unpack_tools,
     )
+}
+
+/// Unpacks the static tools of orchard's tool bundle `archive` into
+/// `stage`: the ones every tools directory has, and those a newer orchard
+/// adds where the bundle has them.
+fn unpack_tools(archive: &Path, stage: &Path) -> Result<()> {
+    let unpacked = tempfile::Builder::new()
+        .prefix("published-")
+        .tempdir_in(stage)?;
+    extract(archive, "components/boot/", unpacked.path())?;
+    // What a RAM payload takes from them, checked while all are there.
+    let ram = ram_tools(unpacked.path())?;
+    for name in TOOLS {
+        let tool = unpacked.path().join(name);
+        if !tool.is_file() {
+            return Err(Error::new(
+                Code::Format,
+                format!("the published tools lack {name}"),
+            ));
+        }
+        std::fs::rename(&tool, stage.join(name)).context(tool.display())?;
+    }
+    // Tools a newer orchard adds, where the published ones have them:
+    // every one their RAM tools list names, and the list.
+    let names = OPTIONAL_TOOLS.iter().copied();
+    let names = names.chain(ram.iter().map(|tool| tool.name.as_str()));
+    for name in names.chain([RAM_TOOLS]) {
+        let tool = unpacked.path().join(name);
+        if tool.is_file() {
+            std::fs::rename(&tool, stage.join(name)).context(tool.display())?;
+        }
+    }
+    Ok(())
 }
 
 /// Unpacks the regular files and directories under `prefix` of a gzipped
@@ -447,6 +457,79 @@ mod tests {
         );
         gz.write_all(&tar).unwrap();
         gz.finish().unwrap();
+    }
+
+    /// A tool bundle with every tool a tools directory has, and `more`.
+    fn tool_bundle(path: &Path, more: &[(&str, &[u8])]) {
+        let mut files: Vec<(String, Vec<u8>)> = TOOLS
+            .iter()
+            .chain(["sfdisk", "orchard-unlisted"].iter())
+            .map(|name| (format!("components/boot/{name}"), name.as_bytes().to_vec()))
+            .collect();
+        files.extend(
+            more.iter()
+                .map(|(name, data)| (format!("components/boot/{name}"), data.to_vec())),
+        );
+        let files: Vec<(&str, &[u8], u32)> = files
+            .iter()
+            .map(|(name, data)| (name.as_str(), data.as_slice(), 0o755))
+            .collect();
+        tarball(path, &files, None);
+    }
+
+    #[test]
+    fn published_tools_bring_what_their_ram_tools_list_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("tool-components.tar.gz");
+        let list = b"schema = 1\n[tools.sfdisk]\npath = \"usr/sbin/sfdisk\"\nmode = 0o755\n\
+            [tools.orchard-new]\npath = \"usr/sbin/orchard-new\"\nmode = 0o755\n";
+        tool_bundle(&archive, &[("orchard-new", b"new"), (RAM_TOOLS, list)]);
+        let stage = dir.path().join("with");
+        std::fs::create_dir(&stage).unwrap();
+        unpack_tools(&archive, &stage).unwrap();
+        for name in TOOLS.iter().chain(&["sfdisk", "orchard-new", RAM_TOOLS]) {
+            assert!(stage.join(name).is_file(), "{name}");
+        }
+        assert!(!stage.join("orchard-unlisted").exists());
+        let names: Vec<String> = crate::components::ram_tools(&stage)
+            .unwrap()
+            .into_iter()
+            .map(|tool| tool.name)
+            .collect();
+        assert_eq!(names, ["sfdisk", "orchard-new"]);
+
+        // Older tools, without the list: the ones known here, where they are.
+        tool_bundle(&archive, &[]);
+        let stage = dir.path().join("without");
+        std::fs::create_dir(&stage).unwrap();
+        unpack_tools(&archive, &stage).unwrap();
+        assert!(stage.join("sfdisk").is_file() && !stage.join(RAM_TOOLS).exists());
+        assert!(!stage.join("orchard-unlisted").exists());
+        let names: Vec<String> = crate::components::ram_tools(&stage)
+            .unwrap()
+            .into_iter()
+            .map(|tool| tool.name)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "dropbear",
+                "dropbearkey",
+                "wpa_supplicant",
+                "wpa_cli",
+                "iw",
+                "sfdisk"
+            ]
+        );
+
+        // A list naming a tool the bundle lacks is refused.
+        tool_bundle(&archive, &[(RAM_TOOLS, list)]);
+        let stage = dir.path().join("broken");
+        std::fs::create_dir(&stage).unwrap();
+        assert!(unpack_tools(&archive, &stage)
+            .unwrap_err()
+            .message
+            .contains("names orchard-new"));
     }
 
     #[test]

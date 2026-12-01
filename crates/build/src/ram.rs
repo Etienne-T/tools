@@ -18,18 +18,6 @@ use std::path::{Path, PathBuf};
 
 /// The largest image Pongo's uploader takes.
 const LIMIT: u64 = 128 << 20;
-/// The static tools every payload gets besides BusyBox, and where they go.
-/// `sfdisk` where the tools have it: BusyBox's `fdisk` writes no GPT;
-/// `orchard-warm-restart` where they have it: BusyBox has no kexec.
-const TOOL_FILES: [(&str, &str); 7] = [
-    ("dropbear", "usr/sbin"),
-    ("dropbearkey", "usr/bin"),
-    ("wpa_supplicant", "usr/sbin"),
-    ("wpa_cli", "usr/bin"),
-    ("iw", "usr/sbin"),
-    ("sfdisk", "usr/sbin"),
-    ("orchard-warm-restart", "usr/sbin"),
-];
 const SESSION_FILES: [&str; 2] = ["usb-session", "usb-identity"];
 const AUTHORIZED: &str = "etc/orchard/authorized_keys";
 
@@ -117,11 +105,13 @@ fn assemble_directory(
     let overlay = directory.join("rootfs");
     let mut files = overlay_files(&overlay)?;
     let tools = components::tools(build, &board)?;
-    for (tool, place) in TOOL_FILES {
-        if tools.join(tool).is_file() {
-            files
-                .entry(format!("{place}/{tool}"))
-                .or_insert(tools.join(tool));
+    // The static tools orchard's RAM tools list names; the project's own
+    // rootfs/ files come first.
+    let mut modes = BTreeMap::new();
+    for tool in components::ram_tools(&tools)? {
+        if !files.contains_key(&tool.path) {
+            files.insert(tool.path.clone(), tools.join(&tool.name));
+            modes.insert(tool.path, tool.mode);
         }
     }
     if settings.transport {
@@ -167,6 +157,7 @@ fn assemble_directory(
         parts: &parts,
         init: &init,
         files: &files,
+        modes: &modes,
         hostname: if hostname.is_empty() {
             "orchard-ram"
         } else {
@@ -354,6 +345,8 @@ struct Payload<'a> {
     init: &'a Path,
     /// RAM-root destinations and the files that go there.
     files: &'a BTreeMap<String, PathBuf>,
+    /// The modes of those the tools list sets; the others keep their file's.
+    modes: &'a BTreeMap<String, u32>,
     hostname: &'a str,
     modules: bool,
     bootargs: &'a str,
@@ -456,11 +449,16 @@ fn assemble(build: &Build, output: &Path, payload: &Payload) -> Result<Value> {
             return Err(invalid(format!("linked RAM-root parent: {destination}")));
         }
         std::fs::create_dir_all(parent).context(parent.display())?;
-        let mode = std::fs::metadata(source)
-            .context(source.display())?
-            .permissions()
-            .mode()
-            & 0o777;
+        let mode = match payload.modes.get(destination) {
+            Some(mode) => *mode,
+            None => {
+                std::fs::metadata(source)
+                    .context(source.display())?
+                    .permissions()
+                    .mode()
+                    & 0o777
+            }
+        };
         place(source, &target, mode)?;
     }
     build.explain.note(format!(
@@ -865,8 +863,26 @@ struct.pack_into('<Q', elf, 32, 64)
 struct.pack_into('<HH', elf, 54, 56, 1)
 struct.pack_into('<I', elf, 64, 1)
 for name in ('busybox', 'dropbear', 'dropbearkey', 'wpa_supplicant', 'wpa_cli', 'iw', 'orchard-write',
-             'orchard-install-usb', 'resize2fs', 'tune2fs', 'sfdisk', 'orchard-warm-restart'):
+             'orchard-install-usb', 'resize2fs', 'tune2fs', 'sfdisk', 'orchard-warm-restart', 'orchard-new'):
     (pathlib.Path(sys.argv[1]) / name).write_bytes(bytes(elf) + name.encode())
+# orchard's RAM tools list: what a payload carries is what it names.
+(pathlib.Path(sys.argv[1]) / 'ram-tools.toml').write_text('''schema = 1
+[tools.dropbear]
+path = "usr/sbin/dropbear"
+mode = 0o755
+[tools.wpa_cli]
+path = "usr/bin/wpa_cli"
+mode = 0o755
+[tools.sfdisk]
+path = "usr/sbin/sfdisk"
+mode = 0o755
+[tools.orchard-warm-restart]
+path = "usr/sbin/orchard-warm-restart"
+mode = 0o755
+[tools.orchard-new]
+path = "usr/libexec/orchard/orchard-new"
+mode = 0o700
+''')
 PY
 "#,
         );
@@ -929,6 +945,7 @@ PY
             "usr/bin/wpa_cli 755",
             "usr/sbin/sfdisk 755",
             "usr/sbin/orchard-warm-restart 755",
+            "usr/libexec/orchard/orchard-new 700",
             "lib/modules/6.0-test/kernel/drivers/in-tree.ko 644",
         ] {
             assert!(
@@ -937,6 +954,8 @@ PY
             );
         }
         assert!(!listing.contains("usb-session"), "{listing}");
+        // Only what the RAM tools list names: not iw, though the tools have it.
+        assert!(!listing.contains("usr/sbin/iw "), "{listing}");
         assert_eq!(
             std::fs::read_to_string(out.join("pongo.bin")).unwrap(),
             "pongo.bin"
