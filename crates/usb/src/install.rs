@@ -108,6 +108,21 @@ impl Failure {
     }
 }
 
+/// Tries `open` again while it is denied, for up to `wait`: on Linux the
+/// device appears a moment before udev gives the user's account access to
+/// it (the rule's uaccess tag), and the first open is refused.
+fn denied_a_while<T>(mut open: impl FnMut() -> Result<T, Fault>, wait: Duration) -> Result<T, Fault> {
+    let until = std::time::Instant::now() + wait;
+    loop {
+        match open() {
+            Err(f) if f.kind == Kind::Denied && std::time::Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            other => return other,
+        }
+    }
+}
+
 fn usb(action: &'static str, fault: Fault) -> Failure {
     Failure::Usb(Error { action, kind: fault.kind, detail: fault.detail })
 }
@@ -266,7 +281,8 @@ impl Session {
     /// Opens the receiver of the install system that `device` is, checking
     /// its ECID before claiming it.
     pub fn open(device: &Device) -> Result<Session, Failure> {
-        let (out, input) = usb_link::open(device).map_err(|f| usb("opening the install system", f))?;
+        let (out, input) = denied_a_while(|| usb_link::open(device), Duration::from_secs(5))
+            .map_err(|f| usb("opening the install system", f))?;
         Ok(Session::new(out, input))
     }
 
