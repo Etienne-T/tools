@@ -9,6 +9,8 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 ## [Unreleased]
 
+## [0.3.10] - 2026-12-01
+
 ### Installer and launcher
 
 - On Linux, starting or installing no longer fails with "permission denied"
