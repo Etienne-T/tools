@@ -934,6 +934,20 @@ fn board_assets_start_once_the_board_is_known() {
 }
 
 #[test]
+fn board_assets_start_over_for_a_board_told_apart_later() {
+    // iOS names one model for N71 and N71m; DFU mode tells them apart.
+    let (mut flow, _) = steps(App::Installer, vec![Event::Started, dfu(ipad6())]);
+    for asset in assets::WITH_BOARD {
+        flow = step(App::Installer, flow, Event::AssetReady(asset)).0;
+    }
+    let mut other = ipad6();
+    other.board = "j71s".into();
+    let (flow, e) = step(App::Installer, flow, dfu(other));
+    assert_eq!(fetches(&e), vec![Asset::PlatformLayer, Asset::Firmware, Asset::Chain, Asset::KernelPackage]);
+    assert_eq!(flow.assets.board.as_deref(), Some("j71s"));
+}
+
+#[test]
 fn unsupported_devices_fetch_nothing_for_the_board() {
     let (_, e) = steps(App::Installer, vec![dfu(ipad8())]);
     assert!(fetches(&e).is_empty());

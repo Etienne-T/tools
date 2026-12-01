@@ -1120,6 +1120,9 @@ fn step_inner(app: App, mut flow: Flow, event: Event) -> (Flow, Vec<Effect>) {
     // (The launcher installs nothing: its Chain started at the start.)
     if flow.state.device().is_some() && !matches!(flow.state, State::Unsupported { .. }) {
         if app == App::Installer {
+            if let Some(board) = flow.state.device().map(|d| d.board.clone()) {
+                flow.assets.for_board(&board);
+            }
             out.extend(fetch(flow.assets.start(&assets::WITH_BOARD)));
         }
         // The tools of the helper and the start in effect for this device.

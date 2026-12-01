@@ -97,6 +97,8 @@ pub struct Assets {
     pub chain: AssetState,
     pub overlay: AssetState,
     pub kernel_package: AssetState,
+    /// The board the board's assets were started for.
+    pub board: Option<String>,
 }
 
 impl Assets {
@@ -148,6 +150,20 @@ impl Assets {
     /// What booting iPadOS with the overlay needs: palera1n and the overlay.
     pub fn ready_to_boot_ipados(&self) -> bool {
         self.palera1n == AssetState::Ready && self.overlay == AssetState::Ready
+    }
+
+    /// The board's assets again for another board: iOS names one model
+    /// for two boards (the iPhone 6s: N71 and N71m), DFU mode tells them
+    /// apart by the chip. Returns whether they start over.
+    pub fn for_board(&mut self, board: &str) -> bool {
+        let other = self.board.as_deref().is_some_and(|b| b != board);
+        if other {
+            for asset in WITH_BOARD {
+                self.set(asset, AssetState::NotStarted);
+            }
+        }
+        self.board = Some(board.to_owned());
+        other
     }
 
     /// The first failed asset, for an error the app can show with Try again.
