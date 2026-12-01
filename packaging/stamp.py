@@ -111,8 +111,10 @@ def install_sh(out, name, release, index, url, launcher_version):
     (empty: a distribution without it, terminal only), --cli the terminal,
     both installing from INDEX; URL is where it is published."""
     slug = name.replace(" ", "-")
-    for value in (name, release, index, url, launcher_version):
-        if any(c in value for c in "'\"`$\\\n| "):
+    # The name stands in comments and quoted strings; the rest are words of
+    # their own in the script (INDEX=…), so they take no space either.
+    for value, words in ((name, False), (release, True), (index, True), (url, True), (launcher_version, True)):
+        if any(c in value for c in "'\"`$\\\n|") or (words and any(c.isspace() for c in value)):
             raise SystemExit(f"unusable value for install.sh: {value!r}")
     # Next to it in tools' packaging/, or as a release asset beside stamp.py.
     template = HERE / "install.sh" if (HERE / "install.sh").exists() and (HERE / "stamp.py").exists() and HERE.name == "packaging" else HERE / "install-template.sh"
