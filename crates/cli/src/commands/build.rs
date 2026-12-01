@@ -6,7 +6,7 @@ use crate::output::{Output, Report};
 use orchard_boards::catalog::Catalog;
 use orchard_build::components::Given;
 use orchard_build::project::{self, Choice};
-use orchard_build::{distro, inputs, layer, manage, ram, snapshot, Build};
+use orchard_build::{distro, examples, inputs, layer, manage, ram, snapshot, Build};
 use orchard_cache::component::{Components, Lock};
 use orchard_cache::store::Store;
 use orchard_cache::{Code, Context, Error, Result};
@@ -17,8 +17,9 @@ use std::path::{Path, PathBuf};
 
 #[derive(clap::Args)]
 pub struct BuildArgs {
-    /// A payload directory (init, optional rootfs/) or a distribution
-    /// checkout (orchard.toml [release])
+    /// A payload directory (init, optional rootfs/), a distribution
+    /// checkout (orchard.toml [release]), or the name of one of orchard's
+    /// examples, such as hardware-check
     #[arg(default_value = ".")]
     directory: PathBuf,
     /// Distribution checkouts: the version to build (default: dev-DATE-TIME)
@@ -167,6 +168,33 @@ impl BuildArgs {
 
     pub fn directory(&self) -> &Path {
         &self.directory
+    }
+
+    /// Reads a bare name that is no directory here as orchard's example of
+    /// that name, in the recipes in use (the nightly's, or `--data`). A
+    /// directory here wins; when an example has its name too, the line
+    /// said tells which one is used.
+    pub fn locate(mut self, global: &Global, say: &dyn Fn(&str)) -> Result<BuildArgs> {
+        let Some(name) = self.directory.to_str().filter(|text| examples::is_name(text)).map(str::to_owned) else {
+            return Ok(self);
+        };
+        let store = Store::open(global.cache.as_deref())?;
+        if self.directory.exists() {
+            // Only recipes already here: a directory of one's own never
+            // waits for a download.
+            let root = global.data.clone().or_else(|| snapshot::existing(&store));
+            if root.is_some_and(|root| examples::find(&root, &name).is_ok()) {
+                say(&format!("{name}: ./{name}, the directory here, not orchard's example"));
+            }
+            return Ok(self);
+        }
+        let root = snapshot::resolve(global.data.as_deref(), &store, say)?;
+        self.directory = examples::find(&root, &name)?;
+        match snapshot::record(&root).and_then(|record| record["tag"].as_str().map(str::to_owned)) {
+            Some(tag) => say(&format!("{name}: the nightly's example ({tag})")),
+            None => say(&format!("{name}: the example in {}", root.display())),
+        }
+        Ok(self)
     }
 
     /// `run`'s other reading of `--kernel`: a path that is no directory is

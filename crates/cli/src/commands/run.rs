@@ -187,6 +187,15 @@ fn nothing_to_run(directory: &Path, explicit: bool) -> Result<()> {
         .hint("orchard run --bare starts the loader alone, orchard install NAME installs a distribution, and a project to run is a directory with an init (docs/run.md)"))
 }
 
+impl Args {
+    /// The project named as one of orchard's examples, where it is one
+    /// ([`BuildArgs::locate`]).
+    pub fn locate(mut self, global: &Global) -> Result<Args> {
+        self.build = self.build.locate(global, &|line| output::progress(global, line))?;
+        Ok(self)
+    }
+}
+
 pub fn run(global: &Global, args: &Args) -> Result<Output> {
     // The run log: what is said here and what the tools print, in one file.
     if orchard_cache::runlog::start("run", &super::run_title()).is_some() {
