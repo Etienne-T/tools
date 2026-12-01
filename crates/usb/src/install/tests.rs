@@ -205,3 +205,21 @@ fn events_parse_and_unknown_ones_pass_through() {
     assert!(matches!(Event::parse(json!({"event": "failed", "code": "finish", "message": "m"})), Event::Failed(r) if r.code == "finish"));
     assert!(matches!(Event::parse(json!({"event": "new-thing"})), Event::Other(_)));
 }
+
+#[test]
+fn an_open_refused_until_udev_gives_access_is_tried_again() {
+    let mut tries = 0;
+    let opened = crate::error::denied_for(
+        || {
+            tries += 1;
+            if tries < 3 { Err(Fault::new(Kind::Denied, "permission denied")) } else { Ok(tries) }
+        },
+        Duration::from_secs(5),
+    );
+    assert_eq!(opened.unwrap(), 3);
+    // Another refusal, or one that lasts, ends it.
+    let gone = crate::error::denied_for(|| Err::<(), _>(Fault::new(Kind::Disconnected, "gone")), Duration::from_secs(5));
+    assert_eq!(gone.unwrap_err().kind, Kind::Disconnected);
+    let lasting = crate::error::denied_for(|| Err::<(), _>(Fault::new(Kind::Denied, "no")), Duration::from_millis(300));
+    assert_eq!(lasting.unwrap_err().kind, Kind::Denied);
+}

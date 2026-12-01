@@ -401,7 +401,7 @@ impl Worker {
             .platform_for(&device.board)
             .ok_or_else(|| Error::new(Code::NotFound, format!("{} does not cover this board yet", release.name)))?
             .clone();
-        let firmware = firmware_files(&self.executor.firmware_dir(&device.board))?;
+        let firmware = firmware_files(&self.executor.firmware_for(&device.board)?)?;
         let mixin = install_env::firmware_mixin(&device.board, &firmware)?;
         let mixin_sha = sha256(&mixin);
         let map = std::fs::read(self.executor.download(&release.root_map)?).map_err(|e| Fail::Other(e.into()))?;
@@ -428,6 +428,11 @@ impl Worker {
                     let said = self.usb.as_ref().and_then(|usb| usb.identity.unit.clone());
                     let unit = said.or_else(|| self.executor.serial_number(&device.id.0).map(|serial| crate::ssh_keys::unit(&serial)));
                     crate::ssh_keys::installed(self.executor.cache(), user, unit.as_deref())?;
+                    // Plain ssh by the device's short name (ipad, ipad-2),
+                    // kept for this unit through reinstalls.
+                    if let Some(unit) = unit.as_deref() {
+                        crate::ssh_config::add(self.executor.cache(), unit, &device.name, user)?;
+                    }
                 }
             }
         }
@@ -468,7 +473,7 @@ impl Worker {
             timed("put platform layer", platform.layer.bytes, t);
         }
         if !has(FIRMWARE) {
-            let firmware = firmware_files(&self.executor.firmware_dir(&device.board))?;
+            let firmware = firmware_files(&self.executor.firmware_for(&device.board)?)?;
             let mixin = install_env::firmware_mixin(&device.board, &firmware)?;
             let mixin_sha = sha256(&mixin);
             let t = std::time::Instant::now();

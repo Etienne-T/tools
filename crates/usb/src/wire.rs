@@ -118,7 +118,7 @@ impl Port {
                     format!("no {} device at {}", mode.as_str(), device.location),
                 )
             })?;
-        let opened = info.open().wait()?;
+        let opened = crate::error::open_device(&info)?;
         opened.set_configuration(1).wait()?;
         let interface = match bulk_out.is_some() || cfg!(target_os = "linux") {
             true => Some(opened.detach_and_claim_interface(0).wait()?),

@@ -107,3 +107,32 @@ impl From<nusb::transfer::TransferError> for Fault {
         }
     }
 }
+
+/// How long an open is tried again while access is denied.
+const ACCESS_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Tries `open` again while it is denied, for up to five seconds: on Linux a
+/// device (each new stage of a start: DFU, Pongo, m1n1, the install system)
+/// appears a moment before udev gives the user's account access to it (the
+/// rule's uaccess tag), and the first open is refused.
+pub(crate) fn denied_a_while<T>(open: impl FnMut() -> Result<T, Fault>) -> Result<T, Fault> {
+    denied_for(open, ACCESS_WAIT)
+}
+
+pub(crate) fn denied_for<T>(mut open: impl FnMut() -> Result<T, Fault>, wait: std::time::Duration) -> Result<T, Fault> {
+    let until = std::time::Instant::now() + wait;
+    loop {
+        match open() {
+            Err(f) if f.kind == Kind::Denied && std::time::Instant::now() < until => {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            other => return other,
+        }
+    }
+}
+
+/// Opens a USB device, waiting the moment udev may still need (see [`denied_a_while`]).
+pub(crate) fn open_device(info: &nusb::DeviceInfo) -> Result<nusb::Device, Fault> {
+    use nusb::MaybeFuture;
+    denied_a_while(|| info.open().wait().map_err(Fault::from))
+}

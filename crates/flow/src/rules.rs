@@ -4,7 +4,7 @@
 //!
 //! Where a route works is the device's own data ([`Routes`], from orchard's
 //! `routes.toml`): nothing here names a chip or a version.
-use crate::{Access, App, Device, Helper, OsVersion, Routes, Start, Support, UsbMode, Version};
+use crate::{Access, App, Device, Helper, OsVersion, Routes, Start, UsbMode, Version};
 
 /// Whether the installer can't take a device out of this mode by itself:
 /// the user restarts it.
@@ -45,11 +45,14 @@ pub struct Options {
     pub port_reset: Option<u8>,
     /// Linux only.
     pub busy_cpu: bool,
+    /// Bring the device into DFU mode and start nothing there (`orchard dfu
+    /// enter`, as palera1n -D).
+    pub stop_in_dfu: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { helper: None, start: None, palera1n: Palera1n::Three, port_reset: Some(10), busy_cpu: false }
+        Options { helper: None, start: None, palera1n: Palera1n::Three, port_reset: Some(10), busy_cpu: false, stop_in_dfu: false }
     }
 }
 
@@ -173,8 +176,6 @@ pub struct FoundView {
     pub version_question: bool,
     /// "Starting Omarchy on this iPhone needs usbliter8".
     pub board_notice: bool,
-    /// The experimental badge and its caveat line.
-    pub experimental: bool,
     pub can_continue: bool,
     pub can_skip: bool,
     /// "Make room first", in pwned DFU mode.
@@ -191,7 +192,6 @@ pub fn found(app: App, options: &Options, device: &Device, mode: UsbMode, restar
         next,
         version_question: false,
         board_notice: needs_pwned && mode != UsbMode::PwnedDfu && next == Next::RestartNormally,
-        experimental: device.support == Support::Experimental,
         can_continue: false,
         can_skip: false,
         can_make_room: false,

@@ -110,10 +110,9 @@ jobs:
 
   test:
     name: Test on ${{ matrix.name }}
-    # Pull requests on an Apple Silicon Mac. Main and tags on an Intel Mac:
-    # GitHub is short of arm64 Mac runners and drops a job that gets none
-    # within 15 minutes, which would hold back the release.
-    runs-on: ${{ matrix.runner || (github.event_name == 'pull_request' && 'macos-15' || 'macos-15-intel') }}
+    # Always an Intel Mac: GitHub is short of arm64 Mac runners and drops a
+    # job that gets none within 15 minutes, pull requests included.
+    runs-on: ${{ matrix.runner || 'macos-15-intel' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -162,6 +161,12 @@ jobs:
         env:
           ORCHARD_TEST_DATA: ${{ github.workspace }}/orchard-data
         run: cargo test --workspace
+
+      # The install scripts as Omarchy A and Minimal Linux stamp them, run with
+      # stand-ins: a broken template or stamp.py stops here, not in a release.
+      - name: Try the install scripts
+        timeout-minutes: 2
+        run: packaging/test-install-scripts.sh
 
       # A pull request: the command line's smoke test on the debug build.
       # Main and tags try the release build (the build jobs).
@@ -430,6 +435,16 @@ jobs:
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
           jq -e 'all(.[]; .result == "success")' <<< "$NEEDS" >/dev/null
 
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            install.sh
+            packaging/install.sh
+            packaging/stamp.py
+          sparse-checkout-cone-mode: false
+          path: source
+
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
           pattern: '{macos,linux-*}'
@@ -444,13 +459,19 @@ jobs:
           GH_REPO: ${{ github.repository }}
           COMMIT: ${{ github.sha }}
         run: |
-          assets=(orchard-macos orchard-linux-x86_64 orchard-linux-aarch64)
+          # The install scripts: orchard's own (this nightly's builds), and
+          # the distributions' template with its stamp.
+          sed 's|releases/latest/download}|releases/download/nightly}|' ../source/install.sh > install.sh
+          grep -q 'releases/download/nightly}' install.sh
+          cp ../source/packaging/install.sh install-template.sh
+          cp ../source/packaging/stamp.py stamp.py
+          assets=(orchard-macos orchard-linux-x86_64 orchard-linux-aarch64 install.sh install-template.sh stamp.py)
           for asset in "${assets[@]}"; do
             test -s "$asset"
           done
           printf '%s\n' "$COMMIT" > BUILD
           sha256sum "${assets[@]}" BUILD > SHA256SUMS
-          notes="orchard, the command line, built from $COMMIT. Install or update: \`curl -fsSL https://raw.githubusercontent.com/OrchardLinux/tools/main/install.sh | sh\`"
+          notes="orchard, the command line, built from $COMMIT. Install or update: \`curl -fsSL https://github.com/OrchardLinux/tools/releases/latest/download/install.sh | sh\`"
           # The tag moves with each build; the assets are replaced, the
           # checksums last, so that a download in between fails its check
           # instead of installing a mix.
@@ -497,6 +518,9 @@ jobs:
           sparse-checkout: |
             CHANGELOG.md
             packaging/changelog-section.sh
+            install.sh
+            packaging/install.sh
+            packaging/stamp.py
           sparse-checkout-cone-mode: false
           path: source
 
@@ -518,7 +542,11 @@ jobs:
           printf '%s\n' "$GITHUB_SHA" > BUILD
           assets=(Orchard-Installer-macOS.zip Orchard-macOS.zip
                   orchard-installer-linux-{x86_64,aarch64} Orchard-linux-{x86_64,aarch64}.tar.gz
-                  orchard-macos orchard-linux-{x86_64,aarch64} VERSION BUILD)
+                  orchard-macos orchard-linux-{x86_64,aarch64} VERSION BUILD
+                  install.sh install-template.sh stamp.py)
+          cp ../source/install.sh install.sh
+          cp ../source/packaging/install.sh install-template.sh
+          cp ../source/packaging/stamp.py stamp.py
           for asset in "${assets[@]}"; do
             test -s "$asset"
           done
@@ -527,7 +555,7 @@ jobs:
           {
             printf '%s\n\n' "$changes"
             printf 'Orchard tools %s: orchard, the command line, the generic installer and Orchard, the launcher. ' "$VERSION"
-            printf '%s\n\n' 'Install or update the command line: `curl -fsSL https://raw.githubusercontent.com/OrchardLinux/tools/main/install.sh | sh`.'
+            printf '%s\n\n' 'Install or update the command line: `curl -fsSL https://github.com/OrchardLinux/tools/releases/latest/download/install.sh | sh`.'
             printf '%s\n\n' 'Distributions stamp the installer (packaging/stamp.py) and offer it in their own releases.'
             printf '%s\n' '| Asset | Bytes | SHA-256 |' '| --- | ---: | --- |'
             while read -r hash asset; do
@@ -570,7 +598,8 @@ jobs:
         run: |
           assets=(Orchard-Installer-macOS.zip Orchard-macOS.zip
                   orchard-installer-linux-{x86_64,aarch64} Orchard-linux-{x86_64,aarch64}.tar.gz
-                  orchard-macos orchard-linux-{x86_64,aarch64} VERSION BUILD SHA256SUMS)
+                  orchard-macos orchard-linux-{x86_64,aarch64} VERSION BUILD
+                  install.sh install-template.sh stamp.py SHA256SUMS)
           if [[ -f orchard-tools.sigstore.jsonl ]]; then
             assets+=(orchard-tools.sigstore.jsonl)
           fi
@@ -593,14 +622,18 @@ jobs:
 
       # Omarchy A's installer is the generic one stamped from the newest
       # release; its own schedule would find this release within half an
-      # hour, this starts it now. Needs OMARCHY_A_DISPATCH_TOKEN: a token
-      # that may run OrchardLinux/omarchy-a's workflows (Actions: write).
+      # hour, this starts it now. Needs ORCHARD_DISPATCH_TOKEN, the
+      # organisation's one token for cross-repository starts (Actions and
+      # Contents read and write on OrchardLinux/omarchy-a and
+      # OrchardLinux/packages). After publishing: a missing secret or a failed
+      # start only warns and never fails the release.
       - name: Ask Omarchy A to stamp its installer
         env:
-          GH_TOKEN: ${{ secrets.OMARCHY_A_DISPATCH_TOKEN }}
+          GH_TOKEN: ${{ secrets.ORCHARD_DISPATCH_TOKEN }}
         run: |
           if [[ -z "$GH_TOKEN" ]]; then
-            echo "::warning::No OMARCHY_A_DISPATCH_TOKEN secret: Omarchy A's half-hourly schedule stamps the installer from $TAG."
+            echo "::warning::No ORCHARD_DISPATCH_TOKEN secret: Omarchy A's half-hourly schedule stamps the installer from $TAG."
             exit 0
           fi
-          timeout 60 gh workflow run installer.yml -R OrchardLinux/omarchy-a
+          timeout 60 gh workflow run installer.yml -R OrchardLinux/omarchy-a ||
+            echo "::warning::Omarchy A's installer was not started: its half-hourly schedule stamps it from $TAG."

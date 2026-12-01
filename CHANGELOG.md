@@ -22,6 +22,97 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 - The launcher's iPhone XR boot starts the SmartIO coprocessor as well,
   as the command line's does.
 
+## [0.3.11] - 2026-12-01
+
+### Command line
+
+- `orchard dfu enter` brings the connected iPad or iPhone into DFU mode, as
+  `palera1n -D`: from iOS through recovery mode by itself, then the button
+  steps for the model, and nothing started there. `orchard run` guides the
+  same way when the device isn't in DFU mode yet.
+
+## [0.3.10] - 2026-12-01
+
+### Installer and launcher
+
+- On Linux, starting or installing no longer fails with "permission denied"
+  when the device moves to its next stage (DFU, Pongo, m1n1, the install
+  system, its serial console): Orchard waits the moment until the computer
+  gives access, instead of failing the whole attempt.
+
+## [0.3.9] - 2026-12-01
+
+### Installer and launcher
+
+- In the command-line installer, arrow, Delete and Home keys in the password
+  fields no longer end up in the password: the device's password is the one
+  that was typed.
+- One install script per distribution, with the terminal installer as an
+  option (`curl … | sh -s -- --cli`) instead of a second script; both modes
+  first install `orchard` with its own install script.
+- What installing needs from the computer (usbmuxd, and the libraries for
+  the installer's window) is offered once, by `orchard setup --ask`, with
+  apt, dnf, pacman, zypper, apk or xbps, and only installed after you say
+  yes.
+- The installer's install command also installs `orchard`, the command line,
+  in ~/.local/bin, for `orchard ssh-access` and `orchard shell`.
+- Plain `ssh` works for every device, with no SSH key of your own and after
+  any number of reinstalls: an install with SSH (and `orchard ssh-access`)
+  gives the device a short name, `ssh tablet@ipad`, then `ipad-2`,
+  `iphone`, kept for that device through reinstalls, in
+  `~/.ssh/orchard.conf`. `ssh tablet@172.16.42.1` reaches the one device
+  that is connected.
+- On Linux the installer no longer fails with "permission denied" when it
+  first reaches the device's install system; it waits the moment until the
+  computer gives access.
+- On Linux without usbmuxd, the graphical installer's connect screen says to
+  install it too.
+
+### Command line
+
+- `orchard` installs and updates to the latest release instead of the
+  newest build of main (`--nightly` for that); its install script is
+  `https://github.com/OrchardLinux/tools/releases/latest/download/install.sh`.
+  An installed `orchard` that is as new or newer (a nightly) is kept, by the
+  script and by `orchard update`.
+
+## [0.3.8] - 2026-12-01
+
+### Installer and launcher
+
+- The iPhone 6s and 6s Plus, the iPhone SE and the other models Apple built
+  in two versions install: once DFU mode told which version it is, the
+  install stopped with "the kernel package is not resolved yet". The
+  installer now fetches that version's kernel and firmware.
+- On Linux without usbmuxd, the command-line installer says to install it
+  instead of asking for a replug: without it, no device running iOS answers
+  or shows "Trust This Computer".
+
+### Command line
+
+- `orchard run hardware-check` builds and boots one of orchard's examples by
+  name, without cloning orchard; `orchard build NAME` builds it. A directory
+  of that name in the current folder still wins (`./NAME` always means it),
+  and an unknown name lists the examples.
+
+## [0.3.7] - 2026-12-01
+
+### Installer and launcher
+
+- The iPad Pros from 2018 on, and the iPad Air 4, iPad mini 6, iPad 10 and
+  later, are drawn without a Home button and shown the volume-button
+  sequence for DFU mode, as they have no Home button.
+
+## [0.3.6] - 2026-12-01
+
+### Installer and launcher
+
+- The installer's tips say plainly that Apple's USB-C to Lightning cable isn't
+  supported: starting the device fails with it. Any other USB-C to Lightning
+  cable works, and so does a USB-A to Lightning cable.
+- Every device Orchard builds for shows as supported; the amber
+  "experimental" badge is gone.
+
 ## [0.3.5] - 2026-12-01
 
 ### Installer and launcher

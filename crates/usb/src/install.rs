@@ -266,7 +266,8 @@ impl Session {
     /// Opens the receiver of the install system that `device` is, checking
     /// its ECID before claiming it.
     pub fn open(device: &Device) -> Result<Session, Failure> {
-        let (out, input) = usb_link::open(device).map_err(|f| usb("opening the install system", f))?;
+        let (out, input) = crate::error::denied_a_while(|| usb_link::open(device))
+            .map_err(|f| usb("opening the install system", f))?;
         Ok(Session::new(out, input))
     }
 
@@ -433,7 +434,7 @@ mod usb_link {
         if ecid.is_none() || ecid != device.identity.ecid {
             return Err(Fault::new(Kind::WrongMode, "this install system belongs to another device"));
         }
-        let opened = info.open().wait()?;
+        let opened = crate::error::open_device(&info)?;
         let config = opened.active_configuration().map_err(|e| Fault::new(Kind::Other, e.to_string()))?;
         let mut found = None;
         for setting in config.interface_alt_settings() {

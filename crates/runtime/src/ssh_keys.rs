@@ -20,6 +20,11 @@ pub fn key_line(line: &str) -> Option<String> {
 }
 
 /// Orchard's private key for this computer, made once.
+/// Orchard's SSH directory in the cache (its key made on first use).
+pub fn directory(cache: &Path) -> Result<PathBuf> {
+    Ok(identity(cache)?.with_file_name(""))
+}
+
 fn identity(cache: &Path) -> Result<PathBuf> {
     let dir = cache.join("private/ssh");
     std::fs::create_dir_all(&dir)?;
@@ -177,4 +182,5 @@ mod tests {
         assert_eq!(keys(&cache).unwrap()[0], first[0], "the key is made once");
         std::fs::remove_dir_all(&cache).unwrap();
     }
+
 }

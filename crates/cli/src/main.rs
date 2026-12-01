@@ -33,19 +33,22 @@ fn main() -> ExitCode {
     match &cli.command {
         args::Command::Install(a) => return commands::install::install(&cli.global, a),
         args::Command::Launch(a) => return commands::install::launch(&cli.global, a),
+        args::Command::Dfu { command: args::DfuCommand::Enter { wait }, .. } => return commands::install::dfu_enter(&cli.global, *wait),
         _ => {}
     }
     let result = match cli.command {
         args::Command::Install(_) | args::Command::Launch(_) => unreachable!("handled above"),
-        args::Command::Build(args) => commands::build::build(&cli.global, &args),
+        args::Command::Build(args) => args
+            .locate(&cli.global, &|line| eprintln!("{line}"))
+            .and_then(|args| commands::build::build(&cli.global, &args)),
         args::Command::Inputs(args) => commands::build::inputs(&cli.global, &args),
         args::Command::ComponentKeys { output, platform } => {
             commands::build::component_keys(&cli.global, &output, &platform)
         }
-        args::Command::Run(args) => commands::run::run(&cli.global, &args),
+        args::Command::Run(args) => args.locate(&cli.global).and_then(|args| commands::run::run(&cli.global, &args)),
         args::Command::Resize(args) => commands::resize::run(&cli.global, &args),
         args::Command::UsbmuxProxy { port, udid } => commands::resize::usbmux_proxy(port, &udid),
-        args::Command::NetProxy { interface, host, port } => commands::remote::net_proxy(&interface, &host, port),
+        args::Command::NetProxy { interface, unit, host, port } => commands::remote::net_proxy(&cli.global, interface, unit, &host, port),
         args::Command::Session { .. } | args::Command::Shell { .. } | args::Command::Exec { .. } => {
             unreachable!("handled above")
         }
@@ -65,9 +68,9 @@ fn main() -> ExitCode {
         args::Command::Boards => commands::boards::list(&cli.global),
         args::Command::Board { name } => commands::boards::show(&cli.global, &name),
         args::Command::Data { command } => commands::data::run(&cli.global, command.as_ref()),
-        args::Command::Update => commands::update::update(&cli.global),
+        args::Command::Update { nightly } => commands::update::update(&cli.global, nightly),
         args::Command::Doctor => commands::host::doctor(&cli.global),
-        args::Command::Setup { names } => commands::host::setup(&cli.global, &names),
+        args::Command::Setup { names, ask } => commands::host::setup(&cli.global, &names, ask),
         args::Command::Cache { command } => {
             let command = command.unwrap_or(args::CacheCommand::Ls);
             commands::cache::run(&cli.global, &command)

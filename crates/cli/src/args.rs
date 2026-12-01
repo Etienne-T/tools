@@ -118,8 +118,12 @@ pub enum Command {
     /// the same address)
     #[command(hide = true)]
     NetProxy {
+        /// The interface to connect through
+        #[arg(long, required_unless_present = "unit", conflicts_with = "unit")]
+        interface: Option<String>,
+        /// The device by its unit, or `any` for the only one connected
         #[arg(long)]
-        interface: String,
+        unit: Option<String>,
         host: String,
         port: u16,
     },
@@ -212,16 +216,25 @@ pub enum Command {
         #[command(subcommand)]
         command: Option<DataCommand>,
     },
-    /// Replace this program with its newest build
-    Update,
+    /// Replace this program with its latest release
+    Update {
+        /// The newest build of main instead of the latest release
+        #[arg(long)]
+        nightly: bool,
+    },
     /// Show what this computer has of what orchard uses, and what each is
     /// needed for; changes nothing
     Doctor,
     /// Get one of the things doctor lists as missing; without a name, show
     /// them
     Setup {
-        /// What to get, as doctor names it: usb, podman, git, python
+        /// What to get, as doctor names it: usb, usbmuxd, window, podman,
+        /// git, python
         names: Vec<String>,
+        /// Only what is missing, after asking on the terminal (for the
+        /// install scripts; never fails)
+        #[arg(long)]
+        ask: bool,
     },
     /// Show the cache, or delete from it: downloaded files and build
     /// components
@@ -315,6 +328,13 @@ fn number(text: &str) -> Result<u64, String> {
 
 #[derive(Subcommand)]
 pub enum DfuCommand {
+    /// Bring the connected device into DFU mode, as palera1n -D: from iOS
+    /// through recovery mode, then the button steps; starts nothing there
+    Enter {
+        /// Seconds to wait for the device; 0 waits for ever
+        #[arg(long, default_value = "0")]
+        wait: u64,
+    },
     /// Read the DFU status and state
     Status,
     /// Clear an error status; the device returns to idle

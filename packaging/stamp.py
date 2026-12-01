@@ -106,32 +106,54 @@ def stamp_linux(generic, out, stamp, name, slug, arch):
     print(f"stamped {dest.name}")
 
 
-def install_sh(out, name, slug, release, cli_script, launcher_version):
-    """install.sh downloads from the release it is published in (also a
-    pre-release); --cli hands over to the distribution's own CLI installer."""
-    text = (HERE / "install.sh").read_text()
-    text = text.replace("@NAME@", name).replace("@SLUG@", slug).replace("@SLUG_LOWER@", slug.lower()).replace("@BASE@", release)
-    text = text.replace("@CLI@", cli_script).replace("@LAUNCHER_VERSION@", launcher_version)
+def install_sh(out, name, release, index, url, launcher_version):
+    """The distribution's install.sh: the installer's window from RELEASE
+    (empty: a distribution without it, terminal only), --cli the terminal,
+    both installing from INDEX; URL is where it is published."""
+    slug = name.replace(" ", "-")
+    # The name stands in comments and quoted strings; the rest are words of
+    # their own in the script (INDEX=…), so they take no space either.
+    for value, words in ((name, False), (release, True), (index, True), (url, True), (launcher_version, True)):
+        if any(c in value for c in "'\"`$\\\n|") or (words and any(c.isspace() for c in value)):
+            raise SystemExit(f"unusable value for install.sh: {value!r}")
+    # Next to it in tools' packaging/, or as a release asset beside stamp.py.
+    template = HERE / "install.sh" if (HERE / "install.sh").exists() and (HERE / "stamp.py").exists() and HERE.name == "packaging" else HERE / "install-template.sh"
+    text = template.read_text()
+    for key, value in {"@NAME@": name, "@SLUG_LOWER@": slug.lower(), "@SLUG@": slug, "@BASE@": release,
+                       "@INDEX@": index, "@URL@": url, "@LAUNCHER_VERSION@": launcher_version}.items():
+        text = text.replace(key, value)
     (out / "install.sh").write_text(text)
     (out / "install.sh").chmod(0o755)
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--generic", type=Path, required=True)
+    p.add_argument("--generic", type=Path, help="the generic installer builds (not with --script-only)")
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--name", required=True)
     p.add_argument("--wordmark", type=Path)
     p.add_argument("--release", required=True, help="where these files will be downloadable (the versioned release)")
-    p.add_argument("--cli-script", help="the distribution's command-line installer script for install.sh --cli "
-                   "(default: install-cli.sh in the distribution's latest release)")
     p.add_argument("--index", help="the release index (default: the latest release's index.toml)")
+    # Older distribution workflows still pass it; install.sh runs the terminal installer itself now.
+    p.add_argument("--cli-script", help=argparse.SUPPRESS)
+    p.add_argument("--url", help="where install.sh is published (default: the latest release's)")
+    p.add_argument("--script-only", action="store_true",
+                   help="only install.sh, for a distribution's release: --release is where its installer is "
+                        "(empty: none, terminal only), --launcher-version that launcher's version")
+    p.add_argument("--launcher-version", default="", help="with --script-only: the launcher's version at --release")
     a = p.parse_args()
     release = a.release.rstrip("/")
     # …/releases/download/<tag> → …/releases/latest/download
     latest = release.rsplit("/download/", 1)[0] + "/latest/download" if "/download/" in release else release
     slug = a.name.replace(" ", "-")
     a.out.mkdir(parents=True, exist_ok=True)
+    if a.script_only:
+        if not a.index or not a.url:
+            p.error("--script-only needs --index and --url")
+        install_sh(a.out, a.name, release, a.index, a.url, a.launcher_version)
+        return
+    if not a.generic:
+        p.error("--generic is needed to stamp the installer")
 
     version = (a.generic / "VERSION").read_text().strip()
     launcher = {}
@@ -149,8 +171,7 @@ def main():
     stamp_macos(a.generic, a.out, stamp, a.name, slug)
     for arch in ARCHES:
         stamp_linux(a.generic, a.out, stamp, a.name, slug, arch)
-    cli_script = a.cli_script or f"{latest}/install-cli.sh"
-    install_sh(a.out, a.name, slug, release, cli_script, version)
+    install_sh(a.out, a.name, release, stamp["index"], a.url or f"{latest}/install.sh", version)
     files = sorted(f for f in a.out.iterdir() if f.is_file() and f.name != "SHA256SUMS")
     (a.out / "SHA256SUMS").write_text("".join(f"{sha256(f)}  {f.name}\n" for f in files))
     print(f"\n{a.out}:")

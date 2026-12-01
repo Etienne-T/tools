@@ -1163,7 +1163,7 @@ fn usb_access(cx: &mut Context<Installer>) -> Div {
 /// 1.5: tips for getting into DFU mode.
 pub fn trouble_dialog(focus: &gpui::FocusHandle, cx: &mut Context<Installer>) -> Div {
     const TIPS: [(&str, &str); 4] = [
-        ("Try a different cable, port or hub", "Use a cable that isn't from Apple, especially with USB-C. A USB-A cable through a hub can work where USB-C doesn't, or the other way round."),
+        ("Don't use Apple's USB-C to Lightning cable", "It isn't supported: starting the device fails with it. Any other USB-C to Lightning cable works, and so does a USB-A to Lightning cable."),
         ("Quit other apps that use USB", "Browsers such as Chrome, Brave and Edge, and apps such as ChatGPT, access USB devices in the background, even with WebUSB turned off."),
         ("Try another computer", "A Mac instead of Linux, or the other way round, can behave differently over USB."),
         ("Vary the timing", "If the Apple logo appears or nothing changes, hold each step a little shorter or longer."),

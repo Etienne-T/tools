@@ -149,7 +149,7 @@ trusting the Apple ID, opening the app) and goes on when the app answers;
 
 ## Which devices
 
-A board the orchard data marks supported or experimental. A board it does
+A board the orchard data marks supported. A board it does
 not know, or one it marks otherwise, is refused with exit status 4 before
 anything is started on it. The release must cover the board: for a 32-bit
 board (iPad mini, iPad 2) it needs a 32-bit root, which a release's index

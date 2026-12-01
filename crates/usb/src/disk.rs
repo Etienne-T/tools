@@ -396,7 +396,7 @@ mod usb_link {
         if ecid.is_some() && ecid != device.identity.ecid {
             return Err(Fault::new(Kind::WrongMode, "this is another device"));
         }
-        let opened = info.open().wait()?;
+        let opened = crate::error::open_device(&info)?;
         let config = opened.active_configuration().map_err(|e| Fault::new(Kind::Other, e.to_string()))?;
         let mut found = None;
         for setting in config.interface_alt_settings() {

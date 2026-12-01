@@ -113,8 +113,9 @@ pub fn update(store: &Store, say: &dyn Fn(&str)) -> Result<PathBuf> {
 /// name files in them.
 const KEEP: usize = 2;
 
-/// Deletes copies that are not used again, only while no build uses the
-/// cache: a running build reads its recipes until it ends.
+/// Deletes copies that are not used again, and the example builds of the
+/// ones kept, only while no build uses the cache: a running build reads its
+/// recipes until it ends.
 fn remove_old(store: &Store, directory: &Path, target: &Path) {
     let Ok(Some(_held)) = Components::open(store.dir()).and_then(|cache| cache.try_lock()) else {
         return;
@@ -129,8 +130,15 @@ fn remove_old(store: &Store, directory: &Path, target: &Path) {
         .filter(|path| path.is_dir() && path != target)
         .collect();
     old.sort_by_key(|path| std::fs::metadata(path).and_then(|m| m.modified()).ok());
-    for path in old.iter().rev().skip(KEEP) {
-        let _ = std::fs::remove_dir_all(path);
+    for (index, path) in old.iter().rev().enumerate() {
+        match index < KEEP {
+            // Kept for its payloads; its examples are built again in the
+            // copy in use.
+            true => crate::examples::remove_builds(path),
+            false => {
+                let _ = std::fs::remove_dir_all(path);
+            }
+        }
     }
 }
 

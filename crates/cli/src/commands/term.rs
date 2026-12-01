@@ -341,6 +341,9 @@ impl Term {
         };
         let dot = self.paint(&[s("•", BLUE)]);
         let mut bytes = Vec::new();
+        // An escape sequence (arrow keys, Delete, Home: ESC [ … final byte,
+        // or ESC O x) is a key, never part of the secret.
+        let mut escape = Escape::None;
         let result = loop {
             let mut b = [0u8; 1];
             match std::io::stdin().read(&mut b) {
@@ -348,6 +351,9 @@ impl Term {
                 Ok(_) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(e) => break Err(e),
+            }
+            if escape.consumes(b[0]) {
+                continue;
             }
             match b[0] {
                 b'\r' | b'\n' => break Ok(()),
@@ -363,7 +369,7 @@ impl Term {
                     let _ = write!(self.out, "{}", "\x08 \x08".repeat(n));
                     bytes.clear();
                 }
-                0x1b => {}
+                0x1b => escape = Escape::Start,
                 c if c < 0x20 => {}
                 c => {
                     bytes.push(c);
@@ -559,5 +565,62 @@ mod tests {
         assert_eq!(key(b"[1;2A"), (Key::Other, 0));
         assert_eq!(key(b"[5~"), (Key::Other, 0));
         assert_eq!((key_of(b'j'), key_of(b'k'), key_of(b'\r')), (Key::Down, Key::Up, Key::Enter));
+    }
+}
+
+/// Where a secret line is within a terminal escape sequence.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Escape {
+    None,
+    /// ESC read.
+    Start,
+    /// ESC [: parameters until a final byte (0x40-0x7e).
+    Csi,
+    /// ESC O: one more byte.
+    Ss3,
+}
+
+impl Escape {
+    /// Whether `b` belongs to an escape sequence under way, moving on in it.
+    fn consumes(&mut self, b: u8) -> bool {
+        let (next, consumed) = match (*self, b) {
+            (Escape::None, _) => return false,
+            (Escape::Start, b'[') => (Escape::Csi, true),
+            (Escape::Start, b'O') => (Escape::Ss3, true),
+            (Escape::Csi, 0x40..=0x7e) | (Escape::Ss3, _) | (Escape::Start, _) => (Escape::None, true),
+            (Escape::Csi, _) => (Escape::Csi, true),
+        };
+        *self = next;
+        consumed
+    }
+}
+
+#[cfg(test)]
+mod escape_tests {
+    use super::Escape;
+
+    /// The secret a line of key bytes gives, as read_secret keeps it.
+    fn secret(input: &[u8]) -> String {
+        let mut escape = Escape::None;
+        let mut out = Vec::new();
+        for &b in input {
+            if escape.consumes(b) {
+                continue;
+            }
+            match b {
+                0x1b => escape = Escape::Start,
+                c if c < 0x20 => {}
+                c => out.push(c),
+            }
+        }
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn arrow_and_delete_keys_are_not_part_of_a_password() {
+        // pass, ←, word; Delete (ESC [ 3 ~); Home in application mode (ESC O H).
+        assert_eq!(secret(b"pass\x1b[Dword"), "password");
+        assert_eq!(secret(b"ab\x1b[3~cd\x1bOHef"), "abcdef");
+        assert_eq!(secret(b"x\x1b[1;5Cy"), "xy");
     }
 }

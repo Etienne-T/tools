@@ -22,7 +22,7 @@ pub struct Board {
     /// Chip and board numbers as the device reports them in DFU mode.
     pub chip: u32,
     pub board: u32,
-    /// Support status, such as `supported` or `experimental`.
+    /// Support status: `supported` for a board Orchard builds for.
     pub status: String,
     /// Kernel platform and DTB name.
     pub platform: Option<String>,

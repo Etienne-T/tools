@@ -30,7 +30,7 @@ impl Pipe {
         {
             return Ok(None);
         }
-        let opened = info.open().wait()?;
+        let opened = crate::error::open_device(&info)?;
         let interface = opened.claim_interface(3).wait()?;
         let input = interface.endpoint::<Bulk, In>(0x86)?;
         let output = interface.endpoint::<Bulk, Out>(0x05)?;
