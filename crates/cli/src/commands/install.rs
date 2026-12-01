@@ -1299,7 +1299,7 @@ impl Shared {
                 if flow.unresponsive && !self.unresponsive_said {
                     self.unresponsive_said = true;
                     out.event(json!({"event": "needs", "action": "replug"}));
-                    out.warn("A device is connected but isn't responding. Unplug the cable at the device and plug it back in.");
+                    out.warn(orchard_runtime::usbmux::unresponsive_text());
                 }
             }
             // A device the flow can't go on with as it is: its own steps

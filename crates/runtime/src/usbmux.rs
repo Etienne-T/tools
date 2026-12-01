@@ -14,6 +14,21 @@ use std::path::Path;
 use std::time::Duration;
 
 pub const SOCKET: &str = "/var/run/usbmuxd";
+
+/// What the installer says about a connected device that doesn't answer:
+/// on Linux without usbmuxd, no device running iOS ever can (and none shows
+/// "Trust This Computer"), so that is said instead of a replug.
+pub fn unresponsive_text() -> &'static str {
+    unresponsive_text_for(cfg!(target_os = "linux"), Path::new(SOCKET).exists())
+}
+
+fn unresponsive_text_for(linux: bool, usbmuxd_running: bool) -> &'static str {
+    if linux && !usbmuxd_running {
+        "This computer can't talk to devices running iOS yet. Install usbmuxd, then plug the device in again."
+    } else {
+        "A device is connected but isn't responding. Unplug the cable at the device and plug it back in."
+    }
+}
 const PLIST: u32 = 8;
 const VERSION: u32 = 1;
 const MAX_MESSAGE: u32 = 1 << 20;
@@ -233,4 +248,12 @@ mod tests {
         assert!(connect(&path, "ffff", 4242).is_err());
         let _ = std::fs::remove_file(&path);
     }
+
+    #[test]
+    fn linux_without_usbmuxd_says_to_install_it() {
+        assert!(unresponsive_text_for(true, false).contains("Install usbmuxd"));
+        assert!(unresponsive_text_for(true, true).contains("isn't responding"));
+        assert!(unresponsive_text_for(false, false).contains("isn't responding"), "macOS has its own");
+    }
+
 }
