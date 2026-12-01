@@ -1904,7 +1904,9 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
                         out.ok(format!("{} in DFU mode", flow.state.device().map(|d| d.name.as_str()).unwrap_or("Your device")));
                         shared.waiting.shown = false;
                     }
-                    let Some(account) = make_account(&mut out, &user, password.clone(), pin.clone().filter(|_| wants_pin), wants_pin, args) else {
+                    // The name this device gets for plain ssh, where it is certain already.
+                    let ssh_name = flow.state.device().and_then(|d| orchard_runtime::ssh_config::coming_for(&handle.executor, d));
+                    let Some(account) = make_account(&mut out, &user, password.clone(), pin.clone().filter(|_| wants_pin), wants_pin, ssh_name.as_deref(), args) else {
                         send(Event::Quit);
                         std::thread::sleep(Duration::from_secs(1));
                         return finish(&mut out, Exit::NeedsInput, "needs-input", if wants_pin { "--password-file/--pin-file" } else { "--password-file" });
@@ -2021,7 +2023,7 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
             State::Starting { .. } => {
                 let took = installed_at.map(|t| t.elapsed().as_secs_f64());
                 out.term.live(None);
-                out.event(json!({"event": "done", "installed_in": took, "ssh": ssh_chosen.then(|| format!("{user}@172.16.42.1"))}));
+                out.event(json!({"event": "done", "installed_in": took, "ssh": ssh_chosen.then(|| flow.ssh_name.clone().unwrap_or_else(|| format!("{user}@{}", orchard_flow::USB_ADDRESS)))}));
                 if installed_at.is_some() {
                     let mut l = bar(32, 32);
                     l.push(s("  100%", FG));
@@ -2053,7 +2055,15 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
                 if ssh_chosen {
                     out.term.blank();
                     out.heading("Signing in from this computer", None);
-                    out.term.line(vec![s(format!("  ssh {user}@172.16.42.1"), BLUE)]);
+                    out.term.line(vec![s(format!("  {}", orchard_flow::ssh_command(&user, flow.ssh_name.as_deref())), BLUE)]);
+                }
+                // The started system's USB network is a new accessory to
+                // macOS: under the sign-in, which needs it.
+                if cfg!(target_os = "macos") {
+                    if !ssh_chosen {
+                        out.term.blank();
+                    }
+                    out.warn(orchard_flow::ALLOW_ACCESSORY);
                 }
                 // A release that names a ready file: the system says when it is ready.
                 if release.ready.is_some() && !flow.system_ready && !orchard_runtime::ready::listen().is_zero() {
@@ -2071,11 +2081,11 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
 
 /// The account from the flags or the prompts (T.6), checked as the window checks it;
 /// the PIN only where the release asks for one (WANTS_PIN).
-fn make_account(out: &mut Out, user: &str, password: Option<String>, pin: Option<String>, wants_pin: bool, args: &InstallArgs) -> Option<orchard_flow::Account> {
+fn make_account(out: &mut Out, user: &str, password: Option<String>, pin: Option<String>, wants_pin: bool, ssh_name: Option<&str>, args: &InstallArgs) -> Option<orchard_flow::Account> {
     out.term.blank();
     out.heading("Create your account", Some(orchard_flow::for_device("Your iPad is getting ready in the meantime.").into()));
     if cfg!(target_os = "macos") {
-        out.sub("If your Mac asks to allow an accessory, click Allow.");
+        out.warn(orchard_flow::ALLOW_ACCESSORY);
     }
     out.term.blank();
     out.term.line(vec![s(format!("  {:<19}", "Username"), SUB), s(user, FG)]);
@@ -2094,7 +2104,7 @@ fn make_account(out: &mut Out, user: &str, password: Option<String>, pin: Option
         let answer = out.term.ask(vec![s("  Allow SSH from this computer? ", FG), s("[y/N] ", MUTED)], false);
         let yes = matches!(answer.as_deref().map(str::trim), Some("y" | "Y" | "yes"));
         if yes {
-            out.muted(format!("Adds this computer's keys: ssh {user}@172.16.42.1 over the USB cable, no password."));
+            out.muted(format!("Adds this computer's keys: {} over the USB cable, no password.", orchard_flow::ssh_command(user, ssh_name)));
         }
         yes
     };

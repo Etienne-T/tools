@@ -820,6 +820,18 @@ fn the_end_screen_says_ready_once_the_system_does() {
     assert!(!other.system_ready);
 }
 
+/// The end screen signs in by the name the install wrote, else by the address.
+#[test]
+fn the_end_screen_signs_in_by_the_devices_name() {
+    let mut flow = Flow::new();
+    flow.state = installing();
+    assert_eq!(ssh_command("tablet", flow.ssh_name.as_deref()), "ssh tablet@172.16.42.1");
+    let (flow, _) = step(App::Installer, flow, Event::SshName("ipad-2".into()));
+    assert!(matches!(flow.state, State::Installing { .. }), "the name changes no screen");
+    let flow = Flow { state: update(App::Installer, flow.state.clone(), Event::InstallFinished { ok: true }).0, ..flow };
+    assert_eq!(ssh_command("tablet", flow.ssh_name.as_deref()), "ssh ipad-2");
+}
+
 #[test]
 fn unplug_during_install_reconnects_without_restarting() {
     let (s, e) = run(

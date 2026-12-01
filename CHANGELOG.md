@@ -16,6 +16,12 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
   `Firmware/N841_CallanFirmware.im4p`): without it the XR's speakers stay
   silent under Linux.
 
+### Installer and launcher
+
+- The installer shows the device's own short name to sign in with
+  (`ssh ipad`), and on a Mac a yellow hint to allow the accessory, now also
+  on the end screen, where the started system asks for it again.
+
 ## [0.3.14] - 2026-12-02
 
 ### Installer and launcher

@@ -431,7 +431,8 @@ impl Worker {
                     // Plain ssh by the device's short name (ipad, ipad-2),
                     // kept for this unit through reinstalls.
                     if let Some(unit) = unit.as_deref() {
-                        crate::ssh_config::add(self.executor.cache(), unit, &device.name, user)?;
+                        let name = crate::ssh_config::add(self.executor.cache(), unit, &device.name, user)?;
+                        self.send(Event::SshName(name));
                     }
                 }
             }

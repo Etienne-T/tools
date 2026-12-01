@@ -141,6 +141,33 @@ fn add_in(cache: &Path, home: &Path, unit: &str, model: &str, user: &str, orchar
     Ok(name)
 }
 
+/// The name `add` will give a unit, before the install writes it: its kept
+/// name, else the kind's next free one. With the unit not known yet (DFU
+/// mode tells no serial number), only where that is certain: no device of
+/// this kind has a name yet. None: `ssh USER@ADDRESS` is what to show.
+pub fn coming(cache: &Path, unit: Option<&str>, model: &str) -> Option<String> {
+    let names = crate::ssh_keys::directory(cache).map(|d| read(&d.join("names"))).unwrap_or_default();
+    coming_in(&names, unit, model)
+}
+
+/// [`coming`] for the device an install is on (its unit from the serial
+/// number, where recovery mode told it).
+pub fn coming_for(executor: &crate::exec::Executor, device: &orchard_flow::Device) -> Option<String> {
+    let unit = executor.serial_number(&device.id.0).map(|serial| crate::ssh_keys::unit(&serial));
+    coming(executor.cache(), unit.as_deref(), &device.name)
+}
+
+fn coming_in(names: &BTreeMap<String, Entry>, unit: Option<&str>, model: &str) -> Option<String> {
+    let kind = kind(model);
+    match unit {
+        Some(unit) => Some(name_for(names, unit, kind)),
+        None => {
+            let ours = |n: &str| n == kind || n.strip_prefix(kind).and_then(|r| r.strip_prefix('-')).is_some_and(|r| r.parse::<u32>().is_ok());
+            (!names.values().any(|e| ours(&e.name))).then(|| kind.to_owned())
+        }
+    }
+}
+
 /// Every name this computer gave, for `orchard net-proxy`'s message.
 pub fn names(cache: &Path) -> Vec<String> {
     crate::ssh_keys::directory(cache).map(|d| read(&d.join("names")).into_values().map(|e| e.name).collect()).unwrap_or_default()
@@ -182,6 +209,23 @@ mod tests {
         assert_eq!(config, "Include ~/.ssh/orchard.conf\n\nHost work\n    User me\n");
         let conf = std::fs::read_to_string(home.join(".ssh/orchard.conf")).unwrap();
         assert!(!conf.contains("ProxyCommand"), "no orchard command, no proxy: {conf}");
+    }
+
+    #[test]
+    fn the_coming_name_is_the_one_add_gives_or_none_where_unsure() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cache, home) = (dir.path().join("cache"), dir.path().join("home"));
+        // Nothing named yet: the first iPad is ipad, unit known or not.
+        assert_eq!(coming(&cache, None, "iPad7,5").as_deref(), Some("ipad"));
+        assert_eq!(coming(&cache, Some("aaaaaaaaaaaa"), "iPad7,5").as_deref(), Some("ipad"));
+        add_in(&cache, &home, "aaaaaaaaaaaa", "iPad7,5", "tablet", None).unwrap();
+        // The same unit keeps its name; another one gets the next.
+        assert_eq!(coming(&cache, Some("aaaaaaaaaaaa"), "iPad7,5").as_deref(), Some("ipad"));
+        assert_eq!(coming(&cache, Some("bbbbbbbbbbbb"), "iPad6,11").as_deref(), Some("ipad-2"));
+        // An iPad of unknown unit may be that one again or a new one.
+        assert_eq!(coming(&cache, None, "iPad6,11"), None);
+        // No iPhone named yet: certain.
+        assert_eq!(coming(&cache, None, "iPhone10,5").as_deref(), Some("iphone"));
     }
 
     #[test]
