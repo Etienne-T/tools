@@ -58,6 +58,7 @@ enum Step {
     /// the output's.
     Ave2,
     AgxG9p,
+    AgxG9g,
     /// A9 GPU firmware, the one C0 image the driver knows.
     AgxG5p,
     /// A8 GPU firmware and its border colour table; the recipe's hash picks
@@ -245,6 +246,9 @@ fn run(
             )?,
             Step::AgxG9p => {
                 kernelcache::agx_g9p(&Kernelcache::new(kernel(kernels, first, &data)?)?)?.to_vec()
+            }
+            Step::AgxG9g => {
+                kernelcache::agx_g9g(&Kernelcache::new(kernel(kernels, first, &data)?)?)?.to_vec()
             }
             Step::AgxG5p => {
                 let image =
@@ -587,6 +591,7 @@ fn parse(raw: &catalog::Step, recipe: &Recipe) -> Result<Option<Step>> {
         "vxd-firmware-from-kernelcache@1" => (Step::Vxd, &[]),
         "ave2-firmware-from-kernelcache@1" => (Step::Ave2, &[]),
         "agx-g9p-firmware-from-kernelcache@1" => (Step::AgxG9p, &[]),
+        "agx-g9g-firmware-from-kernelcache@1" => (Step::AgxG9g, &[]),
         "agx-g5p-ldr-from-kernelcache@1" => (Step::AgxG5p, &[]),
         "agx-g4p-ldr-from-kernelcache@1" => (Step::AgxG4pLdr, &[]),
         "agx-g4p-border-from-kernelcache@1" => (Step::AgxG4pBorder, &[]),
@@ -723,6 +728,25 @@ mod tests {
         let plan = Plan::new(&recipe).unwrap();
         assert!(plan.unsupported.is_empty());
         assert_eq!(plan.build[0].1, [Step::AgxG9p]);
+    }
+
+    #[test]
+    fn g9g_gpu_firmware_step_is_supported_without_parameters() {
+        let recipe = recipe(
+            &[("kernelcache", b"kernel")],
+            vec![output(
+                "lib/firmware/apple/gfx-t8011.bin",
+                b"gpu",
+                vec![step(
+                    "agx-g9g-firmware-from-kernelcache@1",
+                    Some("kernelcache"),
+                    &[],
+                )],
+            )],
+        );
+        let plan = Plan::new(&recipe).unwrap();
+        assert!(plan.unsupported.is_empty());
+        assert_eq!(plan.build[0].1, [Step::AgxG9g]);
     }
 
     #[test]
