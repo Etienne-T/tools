@@ -15,15 +15,44 @@ use std::time::Duration;
 pub(crate) type Function = [u8; 2];
 
 /// Opens the serial port of `function` on the device at `device.location`.
+///
+/// After m1n1 or Linux re-enumerates on USB, the host takes a moment to
+/// bind its own CDC driver and publish the port (macOS through its IOKit
+/// registry, Linux through /sys): a lookup that runs at once usually comes
+/// too early. Look again for a few seconds before giving up.
 #[cfg(unix)]
 pub(crate) fn open(device: &Device, function: Function) -> Result<Tty, Fault> {
-    let path = find(&device.location, Some(function))?.ok_or_else(|| {
+    let mut path = None;
+    for attempt in 0..PORT_ATTEMPTS {
+        path = find(&device.location, Some(function))?;
+        if path.is_some() || attempt + 1 == PORT_ATTEMPTS {
+            break;
+        }
+        std::thread::sleep(port_delay(attempt));
+    }
+    let path = path.ok_or_else(|| {
+        let waited: Duration = (0..PORT_ATTEMPTS - 1).map(port_delay).sum();
         Fault::new(
             Kind::Disconnected,
-            format!("no serial port for the device at {}", device.location),
+            format!(
+                "no serial port for the device at {} after {:.1} s",
+                device.location,
+                waited.as_secs_f64()
+            ),
         )
     })?;
     crate::error::denied_a_while(|| Tty::open(&path))
+}
+
+/// How often `open` looks for the port.
+#[cfg(unix)]
+const PORT_ATTEMPTS: u64 = 50;
+
+/// The pause after look `attempt` (from 0): a gentle ramp from 20 ms to
+/// 100 ms, since the port usually appears within the first 100 ms.
+#[cfg(unix)]
+fn port_delay(attempt: u64) -> Duration {
+    Duration::from_millis(20 + 10 * attempt.min(8))
 }
 
 #[cfg(not(unix))]
@@ -462,6 +491,13 @@ impl Serial for Tty {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn port_wait_is_a_few_seconds() {
+        let waited: Duration = (0..PORT_ATTEMPTS - 1).map(port_delay).sum();
+        assert_eq!(waited, Duration::from_millis(4540));
+    }
 
     #[test]
     fn sysfs_names() {

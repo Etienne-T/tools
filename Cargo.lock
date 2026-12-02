@@ -3875,6 +3875,7 @@ dependencies = [
  "orchard-remote",
  "orchard-runtime",
  "orchard-usb",
+ "orchard-version",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3942,6 +3943,7 @@ dependencies = [
  "orchard-flow",
  "orchard-runtime",
  "orchard-usb",
+ "orchard-version",
  "unicode-segmentation",
 ]
 
@@ -3972,6 +3974,7 @@ dependencies = [
  "orchard-formats",
  "orchard-remote",
  "orchard-usb",
+ "orchard-version",
  "plist",
  "rustls",
  "serde",
@@ -3994,6 +3997,10 @@ dependencies = [
  "serde_json",
  "tempfile",
 ]
+
+[[package]]
+name = "orchard-version"
+version = "0.3.14"
 
 [[package]]
 name = "ordered-stream"

@@ -403,6 +403,9 @@ fn provision(work: &Path, team: &str, udid: &str, bundle: &str) -> Result<(PathB
         work,
         Duration::from_secs(900),
     )?;
+    // Into the run log afterwards: too long for the Details.
+    let said = std::format!("{}\n{}\n(ended: {:?})", String::from_utf8_lossy(&built.stdout), built.stderr, built.code);
+    orchard_cache::runlog::line("xcodebuild", &without_addresses(&said));
     if built.code != Some(0) {
         return Err(fail(provision_failure(&format!("{}\n{}", String::from_utf8_lossy(&built.stdout), built.stderr))));
     }
@@ -638,36 +641,133 @@ fn name_app(app: &Path, identifier: &str) -> Result<PathBuf> {
 /// Xcode ([`identifier`]).
 pub const RESIZE_APFS: &str = "org.orchardlinux.resize-apfs";
 
-/// xtool's command line: the macOS app starts its window without XTL_CLI;
+/// How long `xtool install` may take: signing, the Apple side and the copy
+/// to the device, as long as the Xcode route's install may.
+const XTOOL_INSTALL: Duration = Duration::from_secs(600);
+/// How long a question of xtool's waits before it ends the run: nobody
+/// can answer it here.
+const XTOOL_QUESTION: Duration = Duration::from_secs(5);
+
+/// The questions `xtool install` asks, by its source (2.0.0-beta.2,
+/// Sources/XToolSupport): with a free Apple ID, at most a few development
+/// certificates may exist, and xtool lists the ones it must revoke to make
+/// its own and asks "Continue? (yes/no): " (XToolInstallerDelegate). The
+/// person chose this route and signed in: yes. Without an answer xtool
+/// prints "Cancelled." and fails (tools#129). The device is chosen with
+/// --udid, so "Choose device" never comes; trusting the computer and
+/// unlocking the device are asked on the device, and xtool waits for them
+/// with a line of its own ("Please tap 'trust' on your device...").
+const XTOOL_ANSWERS: &[crate::chain::Answer<'static>] = &[crate::chain::Answer {
+    prompt: "Continue? (yes/no):",
+    after: "certificates must be revoked",
+    reply: "yes",
+    note: "Replacing the Apple ID's old development certificate (a free Apple ID may have only a few)",
+}];
+
+/// xtool's environment: the macOS app starts its window without XTL_CLI;
 /// the AppImage runs without FUSE when it unpacks itself.
+fn xtool_env(command: &mut Command) -> &mut Command {
+    command.env("XTL_CLI", "1").env("APPIMAGE_EXTRACT_AND_RUN", "1")
+}
+
 fn xtool_command(xtool: &Path) -> Command {
     let mut command = Command::new(xtool);
-    command.env("XTL_CLI", "1").env("APPIMAGE_EXTRACT_AND_RUN", "1");
+    xtool_env(&mut command);
     command
 }
 
-/// Signs and installs with xtool, in this terminal: it may ask for the
-/// Apple ID, its password and the two-factor code (which go to Apple only),
-/// to trust the device, or to replace a certificate.
+/// `text` without colors and with every email address (the Apple ID) left
+/// out: what xtool says goes into the run log, which people post.
+fn xtool_clean(text: &str) -> String {
+    without_addresses(&crate::chain::plain(text))
+}
+
+fn without_addresses(text: &str) -> String {
+    let local = |c: char| c.is_ascii_alphanumeric() || "._%+-".contains(c);
+    let domain = |c: char| c.is_ascii_alphanumeric() || ".-".contains(c);
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find('@') {
+        let start = rest[..at].rfind(|c: char| !local(c)).map_or(0, |i| i + 1);
+        let end = rest[at + 1..].find(|c: char| !domain(c)).map_or(rest.len(), |i| at + 1 + i);
+        let host = rest[at + 1..end].trim_end_matches('.');
+        if start < at && host.contains('.') {
+            out.push_str(&rest[..start]);
+            out.push_str("<Apple ID>");
+            rest = &rest[at + 1 + host.len()..];
+        } else {
+            out.push_str(&rest[..=at]);
+            rest = &rest[at + 1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// One xtool command, followed like palera1n: its output line by line in
+/// the run log and, through `say`, in the window's Details; no input, so
+/// a question it asks ends it instead of waiting forever.
+fn xtool_run(executor: &Executor, xtool: &Path, args: &[std::ffi::OsString], limit: Duration, say: &dyn Fn(&str)) -> Result<crate::chain::Followed> {
+    let mut command = crate::chain::in_terminal(xtool, args);
+    xtool_env(&mut command);
+    let watch = crate::chain::Watch { label: "xtool", limit, question: Some(XTOOL_QUESTION), clean: xtool_clean, answers: XTOOL_ANSWERS };
+    crate::chain::run_followed(&mut command, executor.log_file("xtool")?, &watch, say)
+}
+
+/// What an xtool run that did not succeed comes to, with its last lines.
+fn xtool_failure(what: &str, ran: &crate::chain::Followed) -> Error {
+    use crate::chain::Ended;
+    let last = ran.last(8);
+    let said = if last.is_empty() { String::new() } else { std::format!("\nxtool's last lines:\n{last}") };
+    fail(match &ran.ended {
+        Ended::Asked(question) => std::format!("xtool is asking: {question}{said}"),
+        Ended::TimedOut => std::format!("{what}: xtool did not finish within {} minutes and was stopped{said}", XTOOL_INSTALL.as_secs() / 60),
+        // Its prompt read the input's end, and the question did not show.
+        Ended::Exited(_) if ran.lines.last().is_some_and(|l| l.ends_with("Cancelled.")) => {
+            std::format!("{what}: xtool asked a question that cannot be answered here, and cancelled{said}")
+        }
+        Ended::Exited(status) => std::format!("{what} (xtool: {status}){said}"),
+    })
+}
+
+/// Whether xtool holds an Apple sign-in, by `xtool auth status`.
+fn xtool_signed_in(executor: &Executor, xtool: &Path, say: &dyn Fn(&str)) -> Result<bool> {
+    let ran = xtool_run(executor, xtool, &["auth".into(), "status".into()], Duration::from_secs(120), say)?;
+    let ok = matches!(ran.ended, crate::chain::Ended::Exited(s) if s.success());
+    Ok(ok && ran.lines.iter().any(|l| l.starts_with("Logged in")))
+}
+
+/// Signs and installs with xtool. Without a sign-in it signs in first, in
+/// this terminal: it may ask for the Apple ID, its password and the
+/// two-factor code (which go to Apple only). Without a terminal (the
+/// installer window signs in through [`login`] before) it says so.
 fn with_xtool(executor: &Executor, prepared: &Prepared, work: &Path, udid: &str, base: &str, say: &dyn Fn(&str)) -> Result<()> {
+    use std::io::IsTerminal;
     let xtool = xtool(executor)?;
     // Our own name, not Dopamine's: the copy never stands in for a Dopamine
     // the person installed themselves.
     name_app(&prepared.app, base)?;
     let ipa = work.join("app.ipa");
     std::fs::write(&ipa, prepared.ipa()?)?;
-    let status = run(xtool_command(&xtool).args(["auth", "status"]), work, Duration::from_secs(120))?;
-    if !(status.code == Some(0) && status.stdout.starts_with(b"Logged in")) {
+    if !xtool_signed_in(executor, &xtool, say)? {
+        if !std::io::stdin().is_terminal() {
+            return Err(fail("xtool holds no Apple sign-in any more: sign in with your Apple ID again"));
+        }
         say("Sign in with your Apple ID. xtool keeps the session for later runs.");
-        if !xtool_command(&xtool).args(["auth", "login", "--mode", "password"]).status()?.success() {
+        // In the person's terminal, as it is: what they type stays there.
+        orchard_cache::runlog::line("xtool", "auth login, in the terminal");
+        let status = xtool_command(&xtool).args(["auth", "login", "--mode", "password"]).status()?;
+        orchard_cache::runlog::line("xtool", &std::format!("auth login ended ({status})"));
+        if !status.success() {
             return Err(fail("signing in to your Apple ID failed"));
         }
     }
     say("Signing and installing with xtool");
-    let installed = xtool_command(&xtool).args(["install", "--usb", "--udid", udid]).arg(&ipa).status()?;
-    match installed.success() {
-        true => Ok(()),
-        false => Err(fail(format!("signing or installing the app failed (xtool: {installed})"))),
+    let args = ["install".into(), "--usb".into(), "--udid".into(), udid.into(), ipa.into_os_string()];
+    let ran = xtool_run(executor, &xtool, &args, XTOOL_INSTALL, say)?;
+    match ran.ended {
+        crate::chain::Ended::Exited(status) if status.success() => Ok(()),
+        _ => Err(xtool_failure("signing or installing the app failed", &ran)),
     }
 }
 
@@ -718,14 +818,21 @@ pub fn install(executor: &Executor, access: &Access, signer: &Signer, udid: &str
         say("Signing");
         sign(app, &work, &bundle, &profile, &entitlements, &sha1)?;
         say("Installing on the device");
-        let ran = run(Command::new("xcrun").args(["devicectl", "device", "install", "app", "--device", udid]).arg(app), &work, Duration::from_secs(600))?;
-        match ran.code {
-            Some(0) => Ok(()),
-            _ => {
+        // Followed like xtool: its lines in the run log and the Details.
+        let args: Vec<std::ffi::OsString> = ["devicectl", "device", "install", "app", "--device", udid].iter().map(Into::into).chain([app.as_os_str().to_owned()]).collect();
+        let watch = crate::chain::Watch { label: "devicectl", limit: Duration::from_secs(600), question: Some(XTOOL_QUESTION), clean: crate::chain::plain, answers: &[] };
+        let ran = crate::chain::run_followed(&mut crate::chain::in_terminal(Path::new("/usr/bin/xcrun"), &args), executor.log_file("devicectl")?, &watch, say)?;
+        match &ran.ended {
+            crate::chain::Ended::Exited(status) if status.success() => Ok(()),
+            ended => {
                 // A kept profile may be why: the next try makes a new one.
                 let _ = std::fs::remove_dir_all(&kept);
-                let text = std::format!("{}{}", ran.stderr, String::from_utf8_lossy(&ran.stdout));
-                Err(fail(std::format!("installing the app failed: {}", text.trim().chars().rev().take(800).collect::<String>().chars().rev().collect::<String>())))
+                let why = match ended {
+                    crate::chain::Ended::Asked(question) => std::format!("devicectl is asking: {question}"),
+                    crate::chain::Ended::TimedOut => "devicectl did not finish within 10 minutes and was stopped".to_owned(),
+                    crate::chain::Ended::Exited(status) => std::format!("devicectl: {status}"),
+                };
+                Err(fail(std::format!("installing the app failed ({why}):\n{}", ran.last(8))))
             }
         }
     })();
@@ -742,10 +849,7 @@ pub fn fetch(executor: &Executor) -> Result<()> {
 /// Whether xtool holds an Apple sign-in from an earlier run.
 pub fn signed_in(executor: &Executor) -> Result<bool> {
     let xtool = xtool(executor)?;
-    let work = executor.cache().join("work");
-    std::fs::create_dir_all(&work)?;
-    let status = run(xtool_command(&xtool).args(["auth", "status"]), &work, Duration::from_secs(120))?;
-    Ok(status.code == Some(0) && status.stdout.starts_with(b"Logged in"))
+    xtool_signed_in(executor, &xtool, &|_| {})
 }
 
 /// What a sign-in came to.
@@ -760,51 +864,77 @@ pub enum Asked {
 
 /// A sign-in with xtool under way, without a terminal: the Apple ID goes
 /// in as an option, the password and the code on its input, where xtool
-/// asks for them when no terminal is there. Both go to Apple only.
+/// asks for them when no terminal is there. Both go to Apple only: they
+/// are never written anywhere, and left out of what xtool says should it
+/// repeat them.
 pub struct Login {
     child: std::process::Child,
     input: std::process::ChildStdin,
     said: std::sync::Arc<std::sync::Mutex<String>>,
     /// How much of what xtool said was looked at already.
     seen: usize,
+    /// How much of it is in the run log.
+    logged: usize,
+    /// The password and the codes given.
+    secrets: Vec<String>,
 }
 
 pub fn login(executor: &Executor, apple_id: &str, password: &str) -> Result<Login> {
-    use std::io::{Read, Write};
-    use std::process::Stdio;
     let xtool = xtool(executor)?;
-    let mut child = xtool_command(&xtool)
-        .args(["auth", "login", "--mode", "password", "--username", apple_id])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let mut input = child.stdin.take().expect("piped");
-    input.write_all(std::format!("{password}\n").as_bytes())?;
-    let said = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
-    for mut stream in [Box::new(child.stdout.take().expect("piped")) as Box<dyn Read + Send>, Box::new(child.stderr.take().expect("piped"))] {
-        let said = said.clone();
-        std::thread::spawn(move || {
-            let mut buffer = [0u8; 256];
-            while let Ok(n @ 1..) = stream.read(&mut buffer) {
-                said.lock().expect("said").push_str(&String::from_utf8_lossy(&buffer[..n]));
-            }
-        });
-    }
-    Ok(Login { child, input, said, seen: 0 })
+    let mut command = xtool_command(&xtool);
+    command.args(["auth", "login", "--mode", "password", "--username", apple_id]);
+    let mut login = Login::start(&mut command, password)?;
+    login.secrets.push(apple_id.to_owned());
+    Ok(login)
 }
 
 impl Login {
+    fn start(command: &mut Command, password: &str) -> Result<Login> {
+        use std::io::{Read, Write};
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        let mut input = child.stdin.take().expect("piped");
+        input.write_all(std::format!("{password}\n").as_bytes())?;
+        let said = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        for mut stream in [Box::new(child.stdout.take().expect("piped")) as Box<dyn Read + Send>, Box::new(child.stderr.take().expect("piped"))] {
+            let said = said.clone();
+            std::thread::spawn(move || {
+                let mut buffer = [0u8; 256];
+                while let Ok(n @ 1..) = stream.read(&mut buffer) {
+                    said.lock().expect("said").push_str(&String::from_utf8_lossy(&buffer[..n]));
+                }
+            });
+        }
+        orchard_cache::runlog::line("xtool", "auth login, signing in with the Apple ID given in the window");
+        Ok(Login { child, input, said, seen: 0, logged: 0, secrets: vec![password.to_owned()] })
+    }
+
+    /// What xtool said so far, without the secrets and the Apple ID; its
+    /// new whole lines go into the run log.
+    fn captured(&mut self) -> String {
+        let mut said = self.said.lock().expect("said").clone();
+        for secret in self.secrets.iter().filter(|s| !s.trim().is_empty()) {
+            said = said.replace(secret.as_str(), "•••");
+        }
+        let said = xtool_clean(&said);
+        if let Some(end) = said[self.logged.min(said.len())..].rfind('\n').map(|i| self.logged + i + 1) {
+            orchard_cache::runlog::line("xtool", &said[self.logged..end]);
+            self.logged = end;
+        }
+        said
+    }
+
     /// Waits for what xtool comes to next: its end, or a question (after
     /// the password, the only one is the code).
     pub fn next(&mut self, within: Duration) -> Asked {
         let until = Instant::now() + within;
         loop {
-            let said = self.said.lock().expect("said").clone();
+            let said = self.captured();
             if let Ok(Some(status)) = self.child.try_wait() {
                 // What it printed last may still be on its way.
                 std::thread::sleep(Duration::from_millis(200));
-                let said = self.said.lock().expect("said").clone();
+                let said = self.captured();
+                orchard_cache::runlog::line("xtool", &std::format!("{}\nauth login ended ({status})", &said[self.logged.min(said.len())..]));
+                self.logged = said.len();
                 let error = said.rsplit("Error:").next().filter(|_| said.contains("Error:")).map(|e| e.trim().to_owned());
                 return match (status.success(), error) {
                     (_, Some(error)) => Asked::Refused(error),
@@ -812,8 +942,24 @@ impl Login {
                     (false, None) => Asked::Refused(said.trim().lines().last().unwrap_or("xtool stopped").to_owned()),
                 };
             }
-            // After "Logging in...": a line that ends in a colon waits for an answer.
             let new = &said[self.seen.min(said.len())..];
+            // An Apple ID in more than one team: xtool lists them ("Select
+            // a team", "0: Name (TEAMID)", …) and asks "Choice (0-N): "
+            // (AuthCommand, 2.0.0-beta.2). The first one is taken; the run
+            // log says which.
+            if let Some(at) = new.rfind("Select a team") {
+                let rest = new[at..].trim_end();
+                if rest.ends_with("):") && rest.lines().last().is_some_and(|l| l.trim_start().starts_with("Choice (")) {
+                    let first = rest.lines().find(|l| l.trim_start().starts_with("0:")).unwrap_or("0").trim().to_owned();
+                    orchard_cache::runlog::line("xtool", &std::format!("(orchard chooses the first team: {first})"));
+                    self.seen = said.len();
+                    if let Err(e) = { use std::io::Write; self.input.write_all(b"0\n") } {
+                        return Asked::Refused(std::format!("xtool asked for a team and took no answer ({e})"));
+                    }
+                    continue;
+                }
+            }
+            // After "Logging in...": a line that ends in a colon waits for an answer.
             if let Some(at) = new.find("Logging in") {
                 let rest = new[at..].trim_end();
                 if rest.ends_with(':') && rest.lines().count() > 1 {
@@ -823,6 +969,7 @@ impl Login {
             }
             if Instant::now() > until {
                 let _ = self.child.kill();
+                orchard_cache::runlog::line("xtool", "auth login: Apple did not answer in time, stopped");
                 return Asked::Refused("Apple did not answer in time".into());
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -831,6 +978,7 @@ impl Login {
 
     pub fn code(&mut self, code: &str) -> Result<()> {
         use std::io::Write;
+        self.secrets.push(code.trim().to_owned());
         self.input.write_all(std::format!("{}\n", code.trim()).as_bytes())?;
         Ok(())
     }
@@ -900,6 +1048,74 @@ mod tests {
         let after = add_library(&fat).unwrap();
         assert_eq!(le32(&after[64..], 16).unwrap(), 2);
         assert_eq!(&after[..64], &fat[..64]);
+    }
+
+    /// xtool's sign-in played by the shell: it repeats what it is given,
+    /// as a careless tool might.
+    #[test]
+    fn the_password_and_the_code_are_never_in_what_xtool_said() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "read p; echo \"Logging in as someone@example.com with $p\"; printf 'Code:'; read c; echo \"Error: code $c refused for $p\"; exit 1"]);
+        let mut login = Login::start(&mut command, "hunter2-secret").unwrap();
+        assert_eq!(login.next(Duration::from_secs(20)), Asked::Code);
+        login.code("123456").unwrap();
+        let Asked::Refused(why) = login.next(Duration::from_secs(20)) else { panic!("refused") };
+        let captured = login.captured();
+        for text in [&why, &captured] {
+            assert!(!text.contains("hunter2-secret") && !text.contains("123456") && !text.contains("someone@"), "{text}");
+        }
+        assert!(captured.contains("Logging in as <Apple ID> with •••"), "{captured}");
+        assert_eq!(why, "code ••• refused for •••");
+    }
+
+    /// `xtool install` played by the shell, with its prompts as its
+    /// source prints them (2.0.0-beta.2): it installs only on "yes".
+    fn mock_xtool(script: &str, say: &dyn Fn(&str)) -> crate::chain::Followed {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("xtool.log");
+        let mut command = Command::new("sh");
+        command.args(["-c", script]);
+        let watch = crate::chain::Watch { label: "xtool", limit: Duration::from_secs(30), question: Some(Duration::from_millis(500)), clean: xtool_clean, answers: XTOOL_ANSWERS };
+        crate::chain::run_followed(&mut command, (std::fs::File::create(&path).unwrap(), path), &watch, say).unwrap()
+    }
+
+    const REVOKE: &str = "echo 'Installing to device: iPhone (udid: 0000)'; printf '\\n[Logging in] ...'; \
+        printf '\\nThe following certificates must be revoked:\\n- Apple Development: me (expires Dec 9, 2026)\\n'; \
+        printf 'Continue? (yes/no): '; read a; \
+        if [ \"$a\" = yes ]; then printf '\\n[Installing] 100%%\\nSuccessfully installed!\\n'; else echo Cancelled. >&2; exit 1; fi";
+
+    #[test]
+    fn xtool_is_told_yes_to_replacing_the_certificate() {
+        let said = std::cell::RefCell::new(Vec::new());
+        let ran = mock_xtool(REVOKE, &|l| said.borrow_mut().push(l.to_owned()));
+        assert!(matches!(ran.ended, crate::chain::Ended::Exited(s) if s.success()), "{:?} {:?}", ran.ended, ran.lines);
+        let said = said.borrow();
+        assert!(said.iter().any(|l| l.starts_with("Replacing the Apple ID's old development certificate")), "{said:?}");
+        assert_eq!(said.last().map(String::as_str), Some("Successfully installed!"));
+    }
+
+    #[test]
+    fn a_question_of_xtools_with_no_known_answer_is_surfaced() {
+        // "Continue?" without the certificates before it is not that question.
+        let ran = mock_xtool("echo 'Choose device'; echo '0: iPhone'; echo '1: iPad'; printf 'Choice (0-1): '; read c; echo $c", &|_| {});
+        let failed = xtool_failure("signing or installing the app failed", &ran).to_string();
+        assert!(failed.contains("xtool is asking: Choice (0-1):"), "{failed}");
+        let ran = mock_xtool("printf 'Continue? (yes/no): '; read a; echo $a", &|_| {});
+        assert!(matches!(ran.ended, crate::chain::Ended::Asked(ref q) if q == "Continue? (yes/no):"), "{:?}", ran.ended);
+    }
+
+    #[test]
+    fn the_sign_in_takes_the_first_team_of_several() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "read p; echo 'Logging in...'; printf '\\nSelect a team\\n0: Me (AAAA)\\n1: Work (BBBB)\\n'; printf 'Choice (0-1): '; read t; [ \"$t\" = 0 ]"]);
+        let mut login = Login::start(&mut command, "hunter2-secret").unwrap();
+        assert_eq!(login.next(Duration::from_secs(20)), Asked::Done);
+    }
+
+    #[test]
+    fn the_apple_id_is_left_out_of_xtools_lines() {
+        assert_eq!(xtool_clean("Logged in as \u{1b}[1ma.b+c@icloud.com\u{1b}[0m."), "Logged in as <Apple ID>.");
+        assert_eq!(without_addresses("@ and x@y and (me@mail.example.org)"), "@ and x@y and (<Apple ID>)");
     }
 
     #[test]
