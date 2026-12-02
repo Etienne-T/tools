@@ -129,7 +129,15 @@ fn start_ios(executor: &Executor) -> Result<String> {
         crate::busy::pin(&mut command, core);
         crate::busy::Busy::start(&others)
     });
-    let mut child = command.spawn().map_err(spawn_error)?;
+    // Its lines into the run log while it runs, as palera1n's.
+    let follow = crate::chain::Follow::start(log_path.clone(), "checkra1n".to_owned());
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            follow.finish();
+            return Err(spawn_error(e));
+        }
+    };
     let until = Instant::now() + BOOT;
     let outcome = loop {
         std::thread::sleep(Duration::from_secs(3));
@@ -151,6 +159,7 @@ fn start_ios(executor: &Executor) -> Result<String> {
     };
     let _ = child.kill();
     let _ = child.wait();
+    follow.finish();
     if let Some(busy) = busy {
         busy.finish();
     }

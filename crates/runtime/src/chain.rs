@@ -171,13 +171,19 @@ fn labelled(name: &str, release: &str) -> String {
 
 /// Copies a tool's output into the run log while the tool runs, line by
 /// line as it appears in the tool's own log file.
-struct Follow {
+pub(crate) struct Follow {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     thread: std::thread::JoinHandle<()>,
 }
 
 impl Follow {
-    fn start(log: std::path::PathBuf, label: String) -> Follow {
+    pub(crate) fn start(log: std::path::PathBuf, label: String) -> Follow {
+        Follow::start_with(log, label, strip_ansi)
+    }
+
+    /// With `clean` making each piece readable (and leaving out what the
+    /// run log must not hold) before it is written.
+    pub(crate) fn start_with(log: std::path::PathBuf, label: String, clean: fn(&str) -> String) -> Follow {
         use std::sync::atomic::Ordering;
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = stop.clone();
@@ -194,7 +200,7 @@ impl Follow {
                     false => bytes.iter().rposition(|b| *b == b'\n' || *b == b'\r').map_or(copied, |i| i + 1),
                 };
                 if upto > copied {
-                    orchard_cache::runlog::line(&label, &strip_ansi(&String::from_utf8_lossy(&bytes[copied..upto])));
+                    orchard_cache::runlog::line(&label, &clean(&String::from_utf8_lossy(&bytes[copied..upto])));
                     copied = upto;
                 }
                 if last {
@@ -206,9 +212,156 @@ impl Follow {
         Follow { stop, thread }
     }
 
-    fn finish(self) {
+    pub(crate) fn finish(self) {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         let _ = self.thread.join();
+    }
+}
+
+/// How a followed tool ended.
+#[derive(Debug)]
+pub(crate) enum Ended {
+    Exited(std::process::ExitStatus),
+    /// Its time limit was up, and it was stopped.
+    TimedOut,
+    /// It waited for an answer to this question, and was stopped.
+    Asked(String),
+}
+
+/// What a followed tool came to: how it ended, and all it said.
+pub(crate) struct Followed {
+    pub(crate) ended: Ended,
+    pub(crate) lines: Vec<String>,
+}
+
+impl Followed {
+    /// Its last `n` lines, one per line.
+    pub(crate) fn last(&self, n: usize) -> String {
+        self.lines[self.lines.len().saturating_sub(n)..].join("\n")
+    }
+}
+
+/// How a tool is followed.
+pub(crate) struct Watch<'a> {
+    /// Its name in the run log.
+    pub(crate) label: &'a str,
+    /// It is stopped once this is up.
+    pub(crate) limit: Duration,
+    /// How long a question (a last line ending in ":" or "?") may wait
+    /// unanswered before the tool is stopped; None: no question is looked for.
+    pub(crate) question: Option<Duration>,
+    /// Makes its output readable, and leaves out what must not be shown.
+    pub(crate) clean: fn(&str) -> String,
+}
+
+/// A line that waits for an answer: "Password:", "Trust this computer?",
+/// "Continue? [y/N]".
+fn is_question(line: &str) -> bool {
+    let line = line.trim_end();
+    let lower = line.to_ascii_lowercase();
+    line.ends_with(':') || line.ends_with('?') || lower.ends_with("[y/n]") || lower.ends_with("(y/n)")
+}
+
+/// `text` as readable lines: the finished ones (ended by a newline or a
+/// carriage return), each trimmed, and the unfinished rest.
+fn split_lines(text: &str) -> (Vec<String>, String) {
+    let end = text.rfind(['\n', '\r']).map_or(0, |i| i + 1);
+    let done = text[..end].split(['\n', '\r']).map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect();
+    (done, text[end..].trim().to_owned())
+}
+
+/// Its shape without numbers: "Installing 41%" and "Installing 42%" are one.
+fn shape(line: &str) -> String {
+    line.chars().filter(|c| !c.is_ascii_digit()).collect()
+}
+
+/// Runs a tool the way palera1n runs: no input, its output (stdout and
+/// stderr) in `log`, copied into the run log line by line while it runs
+/// ([`Follow`]), and each new line told to `say`, which shows it in the
+/// window's Details. A line of a progress counter is told at most every
+/// two seconds. The tool is stopped when `watch.limit` is up, or when it
+/// asks a question nobody here can answer.
+pub(crate) fn run_followed(command: &mut Command, log: (std::fs::File, std::path::PathBuf), watch: &Watch, say: &dyn Fn(&str)) -> Result<Followed> {
+    let (file, path) = log;
+    let follow = Follow::start_with(path.clone(), watch.label.to_owned(), watch.clean);
+    let spawned = file.try_clone().and_then(|out| command.stdin(Stdio::null()).stdout(out).stderr(file).spawn());
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(e) => {
+            follow.finish();
+            return Err(e.into());
+        }
+    };
+    let read = || (watch.clean)(&String::from_utf8_lossy(&std::fs::read(&path).unwrap_or_default()));
+    let until = Instant::now() + watch.limit;
+    let mut told = 0;
+    let mut last_told: Option<(String, Instant)> = None;
+    let mut tell = |line: &str| {
+        let again = last_told.as_ref().is_some_and(|(said, at)| shape(said) == shape(line) && at.elapsed() < Duration::from_secs(2));
+        if !again {
+            say(line);
+            last_told = Some((line.to_owned(), Instant::now()));
+        }
+    };
+    // The last thing it said, and since when it stands there.
+    let mut standing = (String::new(), Instant::now());
+    let ended = loop {
+        let exited = child.try_wait();
+        let (done, rest) = split_lines(&read());
+        for line in done.iter().skip(told) {
+            tell(line);
+        }
+        told = done.len().max(told);
+        match exited {
+            Ok(Some(status)) => {
+                if !rest.is_empty() {
+                    tell(&rest);
+                }
+                break Ok(Ended::Exited(status));
+            }
+            Ok(None) => {}
+            Err(e) => break Err(e),
+        }
+        if Instant::now() > until {
+            let _ = child.kill();
+            let _ = child.wait();
+            break Ok(Ended::TimedOut);
+        }
+        if let Some(quiet) = watch.question {
+            let last = if rest.is_empty() { done.last().cloned().unwrap_or_default() } else { rest };
+            if last != standing.0 {
+                standing = (last, Instant::now());
+            } else if is_question(&last) && standing.1.elapsed() >= quiet {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Ok(Ended::Asked(last));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    follow.finish();
+    let ended = ended?;
+    let (mut lines, rest) = split_lines(&read());
+    lines.extend((!rest.is_empty()).then_some(rest));
+    Ok(Followed { ended, lines })
+}
+
+/// `program` with `args` in a pseudo-terminal (`script`), so it writes each
+/// line at once and can be followed while it runs.
+pub(crate) fn in_terminal(program: &std::path::Path, args: &[std::ffi::OsString]) -> Command {
+    if cfg!(target_os = "macos") {
+        let mut c = Command::new("/usr/bin/script");
+        c.arg("-q").arg("/dev/null").arg(program).args(args);
+        c
+    } else {
+        let line = std::iter::once(program.as_os_str().to_owned())
+            .chain(args.iter().cloned())
+            .map(|a| shell_quote(&a.to_string_lossy()))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut c = Command::new("script");
+        c.args(["-q", "-e", "-c", &line, "/dev/null"]);
+        c
     }
 }
 
@@ -298,20 +451,7 @@ fn run_tool(executor: &Executor, session: &mut Session<Host>, from: Mode, name: 
     let progress = Progress::start(log_path.clone(), executor.events(), replug.as_ref().map(|w| w.done.clone()));
     // In a pseudo-terminal (`script`), so palera1n writes each line at once
     // and its progress can be followed while it runs.
-    let mut command = if cfg!(target_os = "macos") {
-        let mut c = Command::new("/usr/bin/script");
-        c.arg("-q").arg("/dev/null").arg(&palera1n).args(args);
-        c
-    } else {
-        let line = std::iter::once(palera1n.as_os_str().to_owned())
-            .chain(args.iter().cloned())
-            .map(|a| shell_quote(&a.to_string_lossy()))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let mut c = Command::new("script");
-        c.args(["-q", "-e", "-c", &line, "/dev/null"]);
-        c
-    };
+    let mut command = in_terminal(palera1n, args);
     // --busy-cpu: the exploit tool on a core of its own, the others busy
     // until it ends.
     let busy = (from == Mode::Dfu).then(crate::busy::plan).flatten().map(|(core, others)| {
@@ -410,7 +550,14 @@ fn last_error(log: &std::path::Path) -> Option<String> {
     (!message.is_empty()).then(|| format!("palera1n: {message}"))
 }
 
-fn strip_ansi(text: &str) -> String {
+/// A tool's output from a pseudo-terminal as plain text: no colors, no
+/// "^D" the terminal echoes for the input's end, no other control
+/// characters but line ends and tabs.
+pub(crate) fn plain(text: &str) -> String {
+    strip_ansi(&text.replace("^D\u{8}\u{8}", "")).chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t')).collect()
+}
+
+pub(crate) fn strip_ansi(text: &str) -> String {
     let mut out = String::new();
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
@@ -769,5 +916,87 @@ mod palera1n_errors {
             vec!["05:07:01  Setting up the exploit", "05:07:02  UaF race: heuristic strategy failed, setup packet was not accepted (×2)", "05:07:45  Error: Unable to perform checkm8: ffffffff"]
         );
         assert_eq!(readable(v24, 1), vec!["05:07:45  Error: Unable to perform checkm8: ffffffff"]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A tool played by the shell: `script` is what it does.
+    fn tool(script: &str) -> Command {
+        let mut command = Command::new("sh");
+        command.args(["-c", script]);
+        command
+    }
+
+    fn log(dir: &tempfile::TempDir) -> (std::fs::File, std::path::PathBuf) {
+        let path = dir.path().join("tool.log");
+        (std::fs::File::create(&path).unwrap(), path)
+    }
+
+    fn watch(limit: Duration, question: Option<Duration>) -> Watch<'static> {
+        Watch { label: "tool", limit, question, clean: strip_ansi }
+    }
+
+    #[test]
+    fn each_line_of_stdout_and_stderr_reaches_say() {
+        let dir = tempfile::tempdir().unwrap();
+        let said = std::cell::RefCell::new(Vec::new());
+        let ran = run_followed(
+            &mut tool("echo 'Logging in'; echo 'Error: no device' >&2; printf '\\033[32mdone\\033[0m'"),
+            log(&dir),
+            &watch(Duration::from_secs(20), Some(Duration::from_secs(5))),
+            &|line| said.borrow_mut().push(line.to_owned()),
+        )
+        .unwrap();
+        assert!(matches!(ran.ended, Ended::Exited(s) if s.success()), "{:?}", ran.ended);
+        assert_eq!(*said.borrow(), ["Logging in", "Error: no device", "done"]);
+        assert_eq!(ran.lines, ["Logging in", "Error: no device", "done"]);
+    }
+
+    #[test]
+    fn a_progress_counter_is_told_once_not_every_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let said = std::cell::RefCell::new(Vec::new());
+        run_followed(&mut tool("for i in 1 2 3 4 5; do printf 'Installing %s%%\\r' $i; done; echo; echo Installed"), log(&dir), &watch(Duration::from_secs(20), None), &|line| {
+            said.borrow_mut().push(line.to_owned())
+        })
+        .unwrap();
+        assert_eq!(*said.borrow(), ["Installing 1%", "Installed"]);
+    }
+
+    #[test]
+    fn the_time_limit_stops_the_tool_and_keeps_its_last_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let started = Instant::now();
+        let ran = run_followed(&mut tool("echo 'Installing'; echo 'Waiting for the device'; exec sleep 60"), log(&dir), &watch(Duration::from_secs(1), None), &|_| {}).unwrap();
+        assert!(matches!(ran.ended, Ended::TimedOut), "{:?}", ran.ended);
+        assert!(started.elapsed() < Duration::from_secs(10), "stopped at once, not after the sleep");
+        assert_eq!(ran.last(1), "Waiting for the device");
+    }
+
+    #[test]
+    fn a_question_nobody_answers_ends_the_tool_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let ran = run_followed(
+            &mut tool("echo 'Installing'; printf 'Revoke the old certificate? '; exec sleep 60"),
+            log(&dir),
+            &watch(Duration::from_secs(30), Some(Duration::from_millis(300))),
+            &|_| {},
+        )
+        .unwrap();
+        match ran.ended {
+            Ended::Asked(question) => assert_eq!(question, "Revoke the old certificate?"),
+            other => panic!("not asked: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn questions_and_lines_are_told_apart() {
+        assert!(is_question("Password:") && is_question("Trust? ") && is_question("Go on [y/N]"));
+        assert!(!is_question("Installing 40%") && !is_question("Logging in..."));
+        assert_eq!(plain("^D\u{8}\u{8}\u{1b}[1mInstalling\u{1b}[0m\u{7}\r\n"), "Installing\r\n");
+        assert_eq!(split_lines("one\r\ntwo\rthree"), (vec!["one".to_owned(), "two".to_owned()], "three".to_owned()));
     }
 }
