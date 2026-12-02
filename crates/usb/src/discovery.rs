@@ -35,6 +35,8 @@ impl Discovery for Host {
 
 /// Every connected device in a known mode, sorted by location.
 pub fn list() -> Result<Vec<Device>, Error> {
+    // WSL: Windows hands each of the device's USB identities over first.
+    crate::wsl::prepare();
     if let Some(why) = unavailable() {
         return Err(Fault::new(crate::Kind::Unsupported, why).during("listing USB devices"));
     }
@@ -60,6 +62,11 @@ pub fn list() -> Result<Vec<Device>, Error> {
     Ok(found)
 }
 
+/// How many connected devices are in a known mode, without reading them.
+pub(crate) fn count() -> usize {
+    nusb::list_devices().wait().map_or(0, |all| all.filter(|i| classify_with_serial(i.vendor_id(), i.product_id(), i.serial_number()).is_some()).count())
+}
+
 /// Why this computer shows no USB devices to any program, if it doesn't.
 pub fn unavailable() -> Option<String> {
     if !cfg!(target_os = "linux") {
@@ -77,10 +84,7 @@ fn without_usb(listed: bool, kernel_version: &str) -> Option<String> {
     }
     let version = kernel_version.to_ascii_lowercase();
     Some(if version.contains("microsoft") || version.contains("wsl") {
-        "this is WSL, which sees no USB device until Windows hands it one. In a Windows terminal, \
-         `usbipd list` shows the iPad or iPhone's BUSID and `usbipd attach --wsl --auto-attach \
-         --busid BUSID` hands it over and keeps doing so while it changes modes (usbipd-win, from \
-         https://github.com/dorssel/usbipd-win)"
+        "this is WSL, which sees no USB device until Windows hands it one: run orchard setup usbipd"
             .into()
     } else {
         "this Linux system has no USB support running: /sys/bus/usb/devices is missing".into()
@@ -103,7 +107,7 @@ mod tests {
         assert_eq!(without_usb(true, "Linux version 6.6 microsoft-standard-WSL2"), None);
         assert!(without_usb(false, "Linux version 6.6.87.2-microsoft-standard-WSL2")
             .unwrap()
-            .contains("usbipd attach --wsl"));
+            .contains("orchard setup usbipd"));
         assert!(without_usb(false, "Linux version 6.12 (gcc)").unwrap().contains("no USB support"));
     }
 }
