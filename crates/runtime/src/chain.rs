@@ -252,6 +252,25 @@ pub(crate) struct Watch<'a> {
     pub(crate) question: Option<Duration>,
     /// Makes its output readable, and leaves out what must not be shown.
     pub(crate) clean: fn(&str) -> String,
+    /// The questions it is known to ask, answered on its input.
+    pub(crate) answers: &'a [Answer<'a>],
+}
+
+/// A question a tool asks, and the answer it gets.
+pub(crate) struct Answer<'a> {
+    /// What its unfinished last line ends with: "Continue? (yes/no):".
+    pub(crate) prompt: &'a str,
+    /// What one of the lines before it holds, so a prompt of the same
+    /// words elsewhere is not taken for this one.
+    pub(crate) after: &'a str,
+    pub(crate) reply: &'a str,
+    /// What Details is told when it is answered.
+    pub(crate) note: &'a str,
+}
+
+/// The answer for the prompt `rest` stands at, after the finished `done`.
+fn answer_for<'a>(answers: &'a [Answer<'a>], done: &[String], rest: &str) -> Option<&'a Answer<'a>> {
+    answers.iter().find(|a| rest.trim_end().ends_with(a.prompt) && done.iter().rev().take(20).any(|l| l.contains(a.after)))
 }
 
 /// A line that waits for an answer: "Password:", "Trust this computer?",
@@ -307,7 +326,10 @@ fn shape(line: &str) -> String {
 pub(crate) fn run_followed(command: &mut Command, log: (std::fs::File, std::path::PathBuf), watch: &Watch, say: &dyn Fn(&str)) -> Result<Followed> {
     let (file, path) = log;
     let follow = Follow::start_with(path.clone(), watch.label.to_owned(), watch.clean);
-    let spawned = file.try_clone().and_then(|out| command.stdin(Stdio::null()).stdout(out).stderr(file).spawn());
+    // Input only for the questions it is known to ask; without, the end
+    // of its input answers any question at once.
+    let input = if watch.answers.is_empty() { Stdio::null() } else { Stdio::piped() };
+    let spawned = file.try_clone().and_then(|out| command.stdin(input).stdout(out).stderr(file).spawn());
     let mut child = match spawned {
         Ok(child) => child,
         Err(e) => {
@@ -326,11 +348,17 @@ pub(crate) fn run_followed(command: &mut Command, log: (std::fs::File, std::path
             last_told = Some((line.to_owned(), Instant::now()));
         }
     };
+    let mut input = child.stdin.take();
+    // How much of the output stood when the last answer went in, and how
+    // many answers went in: a question asked again and again is not
+    // answered for ever.
+    let (mut answered_at, mut answered) = (0usize, 0u32);
     // The last thing it said, and since when it stands there.
     let mut standing = (String::new(), Instant::now());
     let ended = loop {
         let exited = child.try_wait();
-        let (done, rest) = split_lines(&read());
+        let text = read();
+        let (done, rest) = split_lines(&text);
         for line in done.iter().skip(told) {
             tell(line);
         }
@@ -350,6 +378,15 @@ pub(crate) fn run_followed(command: &mut Command, log: (std::fs::File, std::path
             let _ = child.wait();
             break Ok(Ended::TimedOut);
         }
+        if let (Some(stdin), Some(answer)) = (input.as_mut(), (text.len() > answered_at && answered < 5).then(|| answer_for(watch.answers, &done, &rest)).flatten()) {
+            use std::io::Write;
+            orchard_cache::runlog::line(watch.label, &format!("(orchard answers \"{}\" to: {rest})", answer.reply));
+            tell(answer.note);
+            let _ = stdin.write_all(format!("{}\n", answer.reply).as_bytes()).and_then(|()| stdin.flush());
+            (answered_at, answered) = (text.len(), answered + 1);
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        }
         if let Some(quiet) = watch.question {
             let last = if rest.is_empty() { done.last().cloned().unwrap_or_default() } else { rest };
             if last != standing.0 {
@@ -362,6 +399,7 @@ pub(crate) fn run_followed(command: &mut Command, log: (std::fs::File, std::path
         }
         std::thread::sleep(Duration::from_millis(100));
     };
+    drop(input);
     follow.finish();
     let ended = ended?;
     let (mut lines, rest) = split_lines(&read());
@@ -964,7 +1002,7 @@ mod tests {
     }
 
     fn watch(limit: Duration, question: Option<Duration>) -> Watch<'static> {
-        Watch { label: "tool", limit, question, clean: strip_ansi }
+        Watch { label: "tool", limit, question, clean: strip_ansi, answers: &[] }
     }
 
     #[test]

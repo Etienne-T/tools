@@ -648,6 +648,22 @@ const XTOOL_INSTALL: Duration = Duration::from_secs(600);
 /// can answer it here.
 const XTOOL_QUESTION: Duration = Duration::from_secs(5);
 
+/// The questions `xtool install` asks, by its source (2.0.0-beta.2,
+/// Sources/XToolSupport): with a free Apple ID, at most a few development
+/// certificates may exist, and xtool lists the ones it must revoke to make
+/// its own and asks "Continue? (yes/no): " (XToolInstallerDelegate). The
+/// person chose this route and signed in: yes. Without an answer xtool
+/// prints "Cancelled." and fails (tools#129). The device is chosen with
+/// --udid, so "Choose device" never comes; trusting the computer and
+/// unlocking the device are asked on the device, and xtool waits for them
+/// with a line of its own ("Please tap 'trust' on your device...").
+const XTOOL_ANSWERS: &[crate::chain::Answer<'static>] = &[crate::chain::Answer {
+    prompt: "Continue? (yes/no):",
+    after: "certificates must be revoked",
+    reply: "yes",
+    note: "Replacing the Apple ID's old development certificate (a free Apple ID may have only a few)",
+}];
+
 /// xtool's environment: the macOS app starts its window without XTL_CLI;
 /// the AppImage runs without FUSE when it unpacks itself.
 fn xtool_env(command: &mut Command) -> &mut Command {
@@ -694,7 +710,7 @@ fn without_addresses(text: &str) -> String {
 fn xtool_run(executor: &Executor, xtool: &Path, args: &[std::ffi::OsString], limit: Duration, say: &dyn Fn(&str)) -> Result<crate::chain::Followed> {
     let mut command = crate::chain::in_terminal(xtool, args);
     xtool_env(&mut command);
-    let watch = crate::chain::Watch { label: "xtool", limit, question: Some(XTOOL_QUESTION), clean: xtool_clean };
+    let watch = crate::chain::Watch { label: "xtool", limit, question: Some(XTOOL_QUESTION), clean: xtool_clean, answers: XTOOL_ANSWERS };
     crate::chain::run_followed(&mut command, executor.log_file("xtool")?, &watch, say)
 }
 
@@ -804,7 +820,7 @@ pub fn install(executor: &Executor, access: &Access, signer: &Signer, udid: &str
         say("Installing on the device");
         // Followed like xtool: its lines in the run log and the Details.
         let args: Vec<std::ffi::OsString> = ["devicectl", "device", "install", "app", "--device", udid].iter().map(Into::into).chain([app.as_os_str().to_owned()]).collect();
-        let watch = crate::chain::Watch { label: "devicectl", limit: Duration::from_secs(600), question: Some(XTOOL_QUESTION), clean: crate::chain::plain };
+        let watch = crate::chain::Watch { label: "devicectl", limit: Duration::from_secs(600), question: Some(XTOOL_QUESTION), clean: crate::chain::plain, answers: &[] };
         let ran = crate::chain::run_followed(&mut crate::chain::in_terminal(Path::new("/usr/bin/xcrun"), &args), executor.log_file("devicectl")?, &watch, say)?;
         match &ran.ended {
             crate::chain::Ended::Exited(status) if status.success() => Ok(()),
@@ -926,8 +942,24 @@ impl Login {
                     (false, None) => Asked::Refused(said.trim().lines().last().unwrap_or("xtool stopped").to_owned()),
                 };
             }
-            // After "Logging in...": a line that ends in a colon waits for an answer.
             let new = &said[self.seen.min(said.len())..];
+            // An Apple ID in more than one team: xtool lists them ("Select
+            // a team", "0: Name (TEAMID)", …) and asks "Choice (0-N): "
+            // (AuthCommand, 2.0.0-beta.2). The first one is taken; the run
+            // log says which.
+            if let Some(at) = new.rfind("Select a team") {
+                let rest = new[at..].trim_end();
+                if rest.ends_with("):") && rest.lines().last().is_some_and(|l| l.trim_start().starts_with("Choice (")) {
+                    let first = rest.lines().find(|l| l.trim_start().starts_with("0:")).unwrap_or("0").trim().to_owned();
+                    orchard_cache::runlog::line("xtool", &std::format!("(orchard chooses the first team: {first})"));
+                    self.seen = said.len();
+                    if let Err(e) = { use std::io::Write; self.input.write_all(b"0\n") } {
+                        return Asked::Refused(std::format!("xtool asked for a team and took no answer ({e})"));
+                    }
+                    continue;
+                }
+            }
+            // After "Logging in...": a line that ends in a colon waits for an answer.
             if let Some(at) = new.find("Logging in") {
                 let rest = new[at..].trim_end();
                 if rest.ends_with(':') && rest.lines().count() > 1 {
@@ -1034,6 +1066,50 @@ mod tests {
         }
         assert!(captured.contains("Logging in as <Apple ID> with •••"), "{captured}");
         assert_eq!(why, "code ••• refused for •••");
+    }
+
+    /// `xtool install` played by the shell, with its prompts as its
+    /// source prints them (2.0.0-beta.2): it installs only on "yes".
+    fn mock_xtool(script: &str, say: &dyn Fn(&str)) -> crate::chain::Followed {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("xtool.log");
+        let mut command = Command::new("sh");
+        command.args(["-c", script]);
+        let watch = crate::chain::Watch { label: "xtool", limit: Duration::from_secs(30), question: Some(Duration::from_millis(500)), clean: xtool_clean, answers: XTOOL_ANSWERS };
+        crate::chain::run_followed(&mut command, (std::fs::File::create(&path).unwrap(), path), &watch, say).unwrap()
+    }
+
+    const REVOKE: &str = "echo 'Installing to device: iPhone (udid: 0000)'; printf '\\n[Logging in] ...'; \
+        printf '\\nThe following certificates must be revoked:\\n- Apple Development: me (expires Dec 9, 2026)\\n'; \
+        printf 'Continue? (yes/no): '; read a; \
+        if [ \"$a\" = yes ]; then printf '\\n[Installing] 100%%\\nSuccessfully installed!\\n'; else echo Cancelled. >&2; exit 1; fi";
+
+    #[test]
+    fn xtool_is_told_yes_to_replacing_the_certificate() {
+        let said = std::cell::RefCell::new(Vec::new());
+        let ran = mock_xtool(REVOKE, &|l| said.borrow_mut().push(l.to_owned()));
+        assert!(matches!(ran.ended, crate::chain::Ended::Exited(s) if s.success()), "{:?} {:?}", ran.ended, ran.lines);
+        let said = said.borrow();
+        assert!(said.iter().any(|l| l.starts_with("Replacing the Apple ID's old development certificate")), "{said:?}");
+        assert_eq!(said.last().map(String::as_str), Some("Successfully installed!"));
+    }
+
+    #[test]
+    fn a_question_of_xtools_with_no_known_answer_is_surfaced() {
+        // "Continue?" without the certificates before it is not that question.
+        let ran = mock_xtool("echo 'Choose device'; echo '0: iPhone'; echo '1: iPad'; printf 'Choice (0-1): '; read c; echo $c", &|_| {});
+        let failed = xtool_failure("signing or installing the app failed", &ran).to_string();
+        assert!(failed.contains("xtool is asking: Choice (0-1):"), "{failed}");
+        let ran = mock_xtool("printf 'Continue? (yes/no): '; read a; echo $a", &|_| {});
+        assert!(matches!(ran.ended, crate::chain::Ended::Asked(ref q) if q == "Continue? (yes/no):"), "{:?}", ran.ended);
+    }
+
+    #[test]
+    fn the_sign_in_takes_the_first_team_of_several() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "read p; echo 'Logging in...'; printf '\\nSelect a team\\n0: Me (AAAA)\\n1: Work (BBBB)\\n'; printf 'Choice (0-1): '; read t; [ \"$t\" = 0 ]"]);
+        let mut login = Login::start(&mut command, "hunter2-secret").unwrap();
+        assert_eq!(login.next(Duration::from_secs(20)), Asked::Done);
     }
 
     #[test]
