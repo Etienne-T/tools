@@ -22,12 +22,19 @@ it says the command instead. `orchard update` follows releases the same way
 (`--nightly`: main).
 macOS (Apple Silicon and Intel) and Linux (x86_64 and aarch64).
 
-In WSL the command sees no iPad or iPhone until Windows hands the device
-over: `usbipd list` in a Windows terminal shows its BUSID, and
-`usbipd attach --wsl --auto-attach --busid BUSID` hands it over and keeps
-doing so while the device changes modes
-([usbipd-win](https://github.com/dorssel/usbipd-win)). Until then every
-command that looks for a device says so.
+In WSL, Windows hands a device over only through
+[usbipd-win](https://github.com/dorssel/usbipd-win), and only a device that
+is shared and attached. The device changes its USB identity at each step
+(iOS, recovery, DFU, Pongo, m1n1, the install system), and to Windows each
+identity is a new device. So the first time any command looks for a device,
+orchard shares every identity of the flows with WSL (`usbipd policy add
+--effect Allow --operation AutoBind --hardware-id VID:PID`, after one
+Windows administrator prompt) and keeps `usbipd attach --wsl --auto-attach
+--busid BUSID` running for the device's port for the rest of the WSL
+session, once however many commands run. Without usbipd-win it says
+`orchard setup usbipd`; when WSL may not start Windows programs or the
+prompt is refused, it prints the PowerShell commands to run instead, once.
+A device that waits a minute on Windows without reaching WSL is reported.
 
 `update` does the same from the program itself and says when it is the
 newest already. `orchard --version` names the commit a build is from. A
@@ -61,6 +68,7 @@ these are the states `ready`, `missing` and `yours`.
 
 | Name | Is | Needed for |
 | --- | --- | --- |
+| `usbipd` (WSL) | usbipd-win, and every USB identity of the device shared with WSL | every command that works on a device |
 | `usb` (Linux) | a udev rule that lets your account open the device on USB in every stage, m1n1 and the serial consoles included | every command that works on a device |
 | `python` | Python 3.11 or newer | `build`, `inputs`: orchard's recipes are Python scripts |
 | `git` | git | `build`, `inputs`: fetching the kernel's source, and a checkout's state |
@@ -87,6 +95,7 @@ it runs it. Without a name it only shows what `doctor` shows.
 | Name | Does |
 | --- | --- |
 | `usb` | installs the udev rule (`/etc/udev/rules.d/70-orchard-installer.rules`) and has udev apply it; asks for your password (a window in a desktop session, else `sudo`). Reconnect a device that is plugged in |
+| `usbipd` (WSL) | installs usbipd-win with `winget.exe install usbipd` when it is missing, then shares every USB identity of the device with WSL (one Windows administrator prompt) and attaches a device that is plugged in |
 | `python`, `git`, `podman` | installs the package: with glu, else Homebrew, on macOS; with apt, dnf or pacman through `sudo` on Linux |
 | `podman`, on macOS | also creates its VM if there is none, and starts it |
 

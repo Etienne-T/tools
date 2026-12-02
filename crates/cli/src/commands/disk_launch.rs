@@ -208,7 +208,7 @@ fn run(global: &Global, args: &LaunchArgs, file: Option<&Path>) -> Result<Output
     executor.check_boot()?;
     let route = executor.boot_route(&device.board)?;
     if route.ends.as_deref() != Some("m1n1") {
-        return Err(Error::new(Code::Unsupported, format!("starting from a disk file goes through m1n1; the {} route ends elsewhere (the 32-bit boards aren't covered yet)", route.name)));
+        return Err(Error::new(Code::Unsupported, format!("starting from a disk file goes through m1n1; the {} route ends elsewhere", route.name)));
     }
     let tools = std::fs::read(executor.download(&orchard_runtime::orchard_tools::published("install-tools.tar.gz")?)?)?;
     let add_on = install_env::disk_add_on(&tools, ecid)?;

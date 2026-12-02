@@ -157,19 +157,30 @@ names beside the 64-bit one.
 
 ### The 32-bit boards
 
-Nothing of this has run on a device. The tablet has to be in DFU mode from
-a Raspberry Pi Pico, or in kDFU, as for [`run`](run.md#the-32-bit-boards).
+The 32-bit boards (A5 to A6X) install and start the same way as every other
+board; only the way in differs. The device has to be in DFU mode from a
+Raspberry Pi Pico (checkm8), or in kDFU from its jailbroken iOS, before
+`install` or `launch` runs, as for [`run`](run.md#the-32-bit-boards):
+nothing of ours enters their boot ROM, and no helper runs in their iOS.
 
-- The install system starts behind m1n1's 32-bit build (`ibss`, the
-  default) or through Cascadia's loader (`--autogo`).
+- The install system starts behind m1n1's 32-bit build by the `ibss`
+  route (the default), or through Cascadia's loader (`--autogo`).
 - The disk is iOS's, partitioned with LwVM. The system goes into free
   space of at least 8 GiB, or replaces a Linux partition; nothing of iOS is
   resized or touched, so the free space has to be there already.
 - The install adds two entries to the partition header: a boot partition
-  of 512 MiB, which m1n1 starts the system from, and the root. The install
+  of 512 MiB, which m1n1 starts the system from, and the root. The boot
+  partition goes into the smallest other free run that holds it, so that
+  the root keeps the whole chosen free space (on an iPhone 5, the piece of
+  Data's released tail that lies apart from the rest), else into the first
+  chunks of the chosen free space. The install
   system writes the new header only if it adds exactly these over free
   space and changes nothing else.
-- `launch` then starts it through m1n1, as on every other board.
+- `launch` then starts m1n1 by the same route, which boots the boot
+  partition's default entry, as on every other board.
+- A board whose firmware recipe takes files from iOS's kernel or root file
+  system cannot have its firmware made yet: their IMG3 kernel and encrypted
+  disk image are not read yet (TODO.md), and the install stops there.
 
 ## How the device is entered
 

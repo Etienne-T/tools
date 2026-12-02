@@ -10,10 +10,6 @@ gaster and a patched iBoot), chosen from `routes.toml` in the board data,
 and following the device through a session (`crates/device`). The planner
 that `prep`, `load` and `boot` ran on is gone. Still to do:
 
-- **The 32-bit boards** (Cascadia's): a route of their own, a patched iBEC
-  that waits, Apple's device tree, m1n1's 32-bit build
-  (`formats::m1n1::kernel_image_arm`) and `bootx`. With it, `install` and
-  `launch` can stop refusing them.
 - **Access routes** (`access.*` in `routes.toml`): `resize` and the
   installer app on palera1n, checkra1n and Dopamine. Today the storage is
   split through palera1n only (`chain::boot_ipados`); checkra1n's and
@@ -21,7 +17,9 @@ that `prep`, `load` and `boot` ran on is gone. Still to do:
 - **The old data formats.** `boards` still reads `boot-paths.toml` into the
   copy of the data and `boot.json` schema 2 (chains with patch steps,
   `loaders.cascadia`). Only the 32-bit autogo chain and the A12 and A13
-  patches use the steps. Decide with the 32-bit route what of it stays.
+  patches use the steps; the 32-bit `ibss` route needs none of it (the open
+  patcher on the chip's stages, as on the 64-bit boards). What stays is
+  decided with autogo, which stays as it is for now.
 - **A device in use has words, not a screen of its own.** The flow gives
   the title and the hint (`Flow::in_use`), and the windows show them on the
   "more than one device" screen's layout. Not looked at in a window yet.
@@ -68,8 +66,8 @@ device (`crates/boards/src/boot_firmware.rs`, `data/firmware_keys.rs`,
 
 The step that follows is ported and checked against Python on a made-up
 kernel (`sgx543-from-kernelcache@1`); p105's real file has not been made.
-`install` refuses 32-bit boards before it gets there, so nobody meets this
-yet.
+`install` meets it on a 32-bit board whose recipe takes these inputs (the
+iPad mini's does): its firmware step stops there.
 
 ## Not run on a device yet
 
@@ -83,7 +81,9 @@ tests and the scripted demo only:
 - the lock in the runtime;
 - the `checkra1n` boot route (`install`, `launch` and `run` by the `ibss`
   route ran on a j71b);
-- the `autogo` route and the `ibss` route on the 32-bit boards;
+- the `autogo` route; the `ibss` route on the 32-bit boards from a boot
+  ROM that checkm8 from a Pico entered; `install` and `launch` on them (the
+  `ibss` sequence from kDFU booted an iPhone 5, OrchardLinux/m1n1#17);
 - `run` in a distribution checkout (its boot is `install`'s);
 - `devices` asking a device that runs iOS for its name and ECID;
 - that `install --ssh` knows the unit (`user-UNIT`, the old host key

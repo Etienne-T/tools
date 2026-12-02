@@ -4,7 +4,7 @@
 #   curl -fsSL https://github.com/OrchardLinux/tools/releases/latest/download/install.sh | sh
 # It goes into ~/.local/bin (ORCHARD_BIN names another directory); then, on
 # Linux, `orchard setup --ask` offers what this computer lacks for installing
-# (usbmuxd), asking first. `orchard update` replaces it later.
+# (usbmuxd; in WSL usbipd-win), asking first. `orchard update` replaces it later.
 #   sh -s -- --nightly   the newest build of main instead of the release
 #   sh -s -- --window    also the libraries the installer's window needs
 #                        (the distributions' install.sh passes it)
@@ -12,14 +12,14 @@ set -eu
 NAME=orchard
 BUILDS=${ORCHARD_BUILDS_URL:-https://github.com/OrchardLinux/tools/releases/latest/download}
 bin=${ORCHARD_BIN:-$HOME/.local/bin}
-needs=usbmuxd
+needs="usbmuxd usbipd"
 nightly=
 
 say() { printf '%s\n' "$*"; }
 for arg in "$@"; do
     case "$arg" in
         --nightly) nightly=1; BUILDS=${ORCHARD_BUILDS_URL:-https://github.com/OrchardLinux/tools/releases/download/nightly} ;;
-        --window) needs="usbmuxd window" ;;
+        --window) needs="usbmuxd usbipd window" ;;
         *) say "Unknown option $arg (--nightly, --window)." >&2; exit 1 ;;
     esac
 done

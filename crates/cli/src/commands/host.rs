@@ -59,6 +59,7 @@ fn words(name: &str) -> (&'static str, &'static str) {
         "disk" => ("Free space", "building"),
         "ssh" => ("ssh-keygen", "SSH"),
         "usbmuxd" => ("usbmuxd", "devices"),
+        "usbipd" => ("usbipd-win", "devices"),
         "window" => ("Window libraries", "installer app"),
         _ => ("", ""),
     }
@@ -223,6 +224,22 @@ fn window_check() -> Check {
     }
 }
 
+/// WSL only: usbipd-win, which hands the device to WSL in each of its
+/// USB identities.
+fn usbipd_check() -> Option<Check> {
+    use orchard_usb::wsl::Status;
+    const FOR: &str = "every command that works on a device: Windows hands it to WSL in each of its modes";
+    let check = |state, detail: &str, setup: Option<&str>| Check { name: "usbipd", state, needed_for: FOR, detail: detail.into(), setup: setup.map(str::to_owned) };
+    Some(match orchard_usb::wsl::status() {
+        Status::NotWsl => return None,
+        Status::NoInterop => check(State::Yours, "WSL can't start Windows programs; turn interop on in /etc/wsl.conf", None),
+        Status::NotInstalled => check(State::Missing, "usbipd-win is not installed", Some("orchard setup usbipd  (winget.exe install usbipd; Windows asks once)")),
+        Status::NotShared(n) => check(State::Missing, &format!("{n} of the device's USB identities are not shared with WSL"), Some("orchard setup usbipd  (Windows asks once)")),
+        Status::Ready(ports) if ports.is_empty() => check(State::Ready, "every USB identity of the device is shared with WSL", None),
+        Status::Ready(ports) => check(State::Ready, &format!("every USB identity of the device is shared with WSL; attached at {}", ports.join(", ")), None),
+    })
+}
+
 fn checks(cache: &Path) -> Vec<Check> {
     let mut found = Vec::new();
     if cfg!(target_os = "linux") {
@@ -237,6 +254,9 @@ fn checks(cache: &Path) -> Vec<Check> {
                 setup: Some("orchard setup usb  (installs the udev rule; asks for your password)".into()),
             },
         });
+    }
+    if let Some(check) = usbipd_check() {
+        found.push(check);
     }
     if cfg!(target_os = "linux") {
         found.push(tool("usbmuxd", "usbmuxd", "install: reaching a device running iOS on USB (Trust This Computer)"));
@@ -340,6 +360,12 @@ fn ask_setup(known: &[Check], names: &[String]) -> ! {
     let mut argv: Vec<String> = manager.as_ref().map(|(_, prefix)| prefix.clone()).unwrap_or_default();
     let mut missing = Vec::new();
     for check in known.iter().filter(|c| names.iter().any(|n| n == c.name)) {
+        if check.name == "usbipd" {
+            if check.state == State::Missing {
+                ask_usbipd(check);
+            }
+            continue;
+        }
         let found = manager.as_ref().and_then(|(m, _)| packages(check.name, m));
         match (&check.state, found) {
             (State::Ready, _) => {}
@@ -376,6 +402,36 @@ fn ask_setup(known: &[Check], names: &[String]) -> ! {
     std::process::exit(0)
 }
 
+/// The install script on WSL: usbipd-win, from winget after a yes. Sharing
+/// the device's identities happens when a command first looks for one.
+fn ask_usbipd(check: &Check) {
+    if check.detail != "usbipd-win is not installed" {
+        return;
+    }
+    let line = "winget.exe install usbipd";
+    eprintln!("usbipd is missing: needed for {}.", check.needed_for);
+    let answer = std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty").ok().and_then(|mut tty| {
+        use std::io::{BufRead, Write};
+        write!(tty, "Install it now with: {line}  [Y/n] ").ok()?;
+        tty.flush().ok()?;
+        let mut reply = String::new();
+        std::io::BufReader::new(tty).read_line(&mut reply).ok()?;
+        Some(reply.trim().to_ascii_lowercase())
+    });
+    match answer.as_deref() {
+        Some("" | "y" | "yes") => {
+            if let Err(e) = run(&usbipd_install(), &mut Vec::new()) {
+                eprintln!("{e}. Install it yourself: {line}");
+            }
+        }
+        _ => eprintln!("Install it later with: {line}"),
+    }
+}
+
+fn usbipd_install() -> Vec<String> {
+    ["winget.exe", "install", "usbipd"].map(str::to_owned).to_vec()
+}
+
 /// Gets the named things, one by one; without a name, shows what there is.
 pub fn setup(global: &Global, names: &[String], ask: bool) -> Result<Output> {
     let cache = cache_dir(global)?;
@@ -398,6 +454,14 @@ pub fn setup(global: &Global, names: &[String], ask: bool) -> Result<Output> {
                     eprintln!("+ install {} (asks for your password)", orchard_runtime::usb_access::RULES);
                     orchard_runtime::usb_access::request()?;
                     done.push(format!("installed {}; reconnect a device that is plugged in", orchard_runtime::usb_access::RULES));
+                }
+                "usbipd" => {
+                    if check.detail == "usbipd-win is not installed" {
+                        run(&usbipd_install(), &mut done)?;
+                    }
+                    eprintln!("+ usbipd policy add … (Windows asks once)");
+                    let shared = orchard_usb::wsl::share_now().map_err(|e| Error::new(Code::Refused, e))?;
+                    done.push(shared);
                 }
                 "podman" if on_path("podman").is_some() => {
                     // Installed, but macOS runs its containers in a VM.

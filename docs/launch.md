@@ -62,6 +62,7 @@ must be in DFU mode; `--wait SECONDS` waits for it.
   the computer, and then ends. A dropped cable only pauses the system: plug
   it back in, at any port, and it carries on. The first Ctrl-C only warns;
   a second one stops serving, like pulling the power.
-- The 32-bit boards aren't covered yet.
+- On the 32-bit boards the device starts by the `ibss` route as `launch`
+  does; the disk file's hook has not run on one.
 
 Events and exit statuses: [reference.md](reference.md#install-and-launch).

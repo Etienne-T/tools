@@ -11,6 +11,15 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 ### Command line
 
+- On Windows (WSL), orchard hands the device to WSL by itself in each of
+  its modes: the first time a command, the installer or the launcher looks
+  for a device, it shares every USB identity of the device with WSL through
+  usbipd-win after one Windows administrator prompt, and keeps it attached
+  while it restarts into recovery, DFU, Pongo, m1n1 and Linux. Before, a
+  flow waited forever as soon as the device changed modes. Without
+  usbipd-win orchard offers to install it; `orchard setup usbipd` does it
+  all explicitly and `orchard doctor` reports it.
+
 - `orchard update` says which release it installed and which it replaced
   ("orchard 0.3.14 is installed (was 0.3.11)") instead of a build's commit,
   and gets past a moment's server error from GitHub, which stopped it with
@@ -19,6 +28,15 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
   XR's audio codec from the IPSW (`cs42l75-clp@1`, from
   `Firmware/N841_CallanFirmware.im4p`): without it the XR's speakers stay
   silent under Linux.
+- The 32-bit boards (iPad 2, iPad mini, iPad 3, iPad 4, iPhone 5) start
+  from kDFU, which their jailbroken iOS enters with kloader: `run`,
+  `install` and `launch` take a board the data lists with the `kdfu` entry
+  in DFU mode without a mark as ready, as they take a Pico's checkm8, and
+  then start it by the same `ibss` route as every other board (patched iBSS
+  and iBEC, Apple's device tree, m1n1's 32-bit build, `bootx`). The device
+  tree now goes decrypted where its key is known, which an iBEC started from
+  kDFU needs; a DFU mode that turns out to be the untouched boot ROM is said
+  so instead of a timeout.
 - Firmware recipes can take the iPhone 8, 8 Plus and X's SmartIO firmware
   (`smartio-from-kernelcache@2` with `com.apple.driver.AppleT8015SmartIO`)
   and their GPU firmware (`agx-g10p-firmware-from-kernelcache@1`) from the
