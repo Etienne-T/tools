@@ -294,8 +294,9 @@ fn lwvm_plan(
     // there, else a new one over the first chunks of the target's free
     // space, or of another free run when a partition is replaced. With a
     // header to add entries to, that is; without one (an install system
-    // that hands none over) and without room, the boot entry goes to the
-    // root's own /boot, where nothing on the device starts it.
+    // that hands none over) the boot entry goes to the root's own /boot,
+    // where nothing on the device starts it. A header without room for it
+    // stops the install: a system m1n1 cannot start is no install.
     let existing = layout.partitions.iter().find(|p| p.kind.eq_ignore_ascii_case(XBOOTLDR) && p.attributes == 0);
     let chunk_blocks = layout.disk.chunk_bytes.map(|chunk| chunk / block).filter(|blocks| *blocks > 0);
     let boot_blocks = chunk_blocks.map(|chunk| (LWVM_BOOT_BYTES / block).div_ceil(chunk) * chunk);
@@ -358,6 +359,10 @@ fn lwvm_plan(
         }
         _ => Value::Null,
     };
+    if boot.is_null() && layout.disk.header.is_some() {
+        return Err(Error::new(Code::Format, "there is no room for the boot partition m1n1 starts the system from beside the root")
+            .hint("the free space needs 512 MiB more than the 8 GiB root, inside the space iOS's partition header allows; make more room in iOS first"));
+    }
     let (number, partuuid, create) = match &target.kind {
         Kind::Free => {
             let partuuid = uuid();
@@ -678,17 +683,18 @@ mod tests {
 
     /// As above, with Data's virtual range 10 chunks further on: the
     /// virtual space left (545 chunks) holds the root over the long run but
-    /// not the boot partition beside it, so there is no boot partition
-    /// rather than a header that cannot be made.
+    /// not the boot partition beside it. Without a boot partition m1n1 has
+    /// nothing to start, so the install stops before anything is written,
+    /// rather than leave a header that cannot be made or a system that
+    /// cannot be started.
     #[test]
-    fn an_iphone_5_boot_partition_is_left_out_where_the_virtual_space_ends() {
+    fn an_iphone_5_install_stops_where_the_virtual_space_leaves_no_boot_partition() {
         let (layout, target, made) = iphone_5(include_bytes!("testdata-lwvm-n42-crowded.bin"));
         let c = N42_CHUNK;
         assert_eq!(layout.free, vec![Free { start: 144 * c, blocks: 36 * c }, Free { start: 436 * c, blocks: 517 * c }]);
         assert_eq!(target.blocks, 517 * c);
-        let made = made.unwrap();
-        assert_eq!(made["boot"], Value::Null);
-        assert_eq!(placed(&made["root"]), (Some(3), Some(436 * c), Some(517 * c)));
+        let error = made.unwrap_err();
+        assert!(error.to_string().contains("no room for the boot partition"), "{error}");
     }
 
     #[test]
