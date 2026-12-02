@@ -153,12 +153,20 @@ pub enum Location {
         board: Option<String>,
         restore: Option<Ipsw>,
     },
+    /// A member of another restore image, pinned like the recipe's own:
+    /// firmware the board's own build lacks in the version its driver was
+    /// written for (the A12's GPU firmware from 17.1.1 for an iBoot from
+    /// 18.7.10).
+    MemberOf { member: String, restore: Ipsw },
 }
 
 impl std::fmt::Display for Location {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Location::Member(m) => write!(f, "member {m}"),
+            Location::MemberOf { member, restore } => {
+                write!(f, "member {member} in {} {}", restore.version, restore.build)
+            }
             Location::System(p) => write!(f, "system file {p}"),
             Location::Kernelcache { board, restore } => {
                 write!(f, "kernelcache")?;
@@ -900,19 +908,24 @@ fn convert_input((name, input): (String, InputFile)) -> Result<(String, Input)> 
         Some(KernelcacheFile::Own(true)) => Some(None),
         Some(KernelcacheFile::Board(board)) => Some(Some(board)),
     };
-    // Another restore image than the recipe's: always for a named board's
-    // kernel, and the input pinned (orchard's recipe.supported).
+    // Another restore image than the recipe's: for an archive member or a
+    // named board's kernel, and the input pinned (orchard's recipe.supported).
     if restore.is_some()
-        && (input.sha256.is_none() || !matches!(kernelcache, Some(Some(_))) || zip.is_some())
+        && (input.sha256.is_none()
+            || rootfs.is_some()
+            || !(zip.is_some() || matches!(kernelcache, Some(Some(_)))))
     {
         return Err(Error::new(
             Code::Format,
-            "an input from another restore image needs its sha256 and board",
+            "an input from another restore image needs its sha256 and a member or board",
         )
         .context(format!("input {name}")));
     }
     let location = match (zip, rootfs, kernelcache) {
-        (Some(member), None, None) => Location::Member(member),
+        (Some(member), None, None) => match restore {
+            Some(restore) => Location::MemberOf { member, restore },
+            None => Location::Member(member),
+        },
         (None, Some(path), None) => Location::System(path),
         (None, None, Some(board)) => Location::Kernelcache { board, restore },
         _ => {
@@ -1146,6 +1159,38 @@ mod tests {
     }
 
     #[test]
+    fn reads_a_member_of_another_restore_image() {
+        let restore = r#""restore": {"version": "17.1.1", "build": "21B91", "url": "https://example.com/z.ipsw", "bytes": 300, "sha256": "22"}"#;
+        let recipe = |input: &str| {
+            peripheral_recipe(&format!(
+                r#"{{"schema": 2, {IPSW}, "inputs": {{"gfx": {input}}}, "outputs": []}}"#
+            ))
+        };
+        let read = recipe(&format!(
+            r#"{{"ipsw": {{"zip": "Firmware/agx/armfw_g11p.im4p", {restore}}}, "sha256": "dd"}}"#
+        ))
+        .unwrap();
+        let Location::MemberOf { member, restore: image } = &read.inputs["gfx"].location else {
+            panic!("not a member of another image");
+        };
+        assert_eq!(member, "Firmware/agx/armfw_g11p.im4p");
+        assert_eq!((image.build.as_str(), image.size), ("21B91", 300));
+        assert_eq!(
+            read.inputs["gfx"].location.to_string(),
+            "member Firmware/agx/armfw_g11p.im4p in 17.1.1 21B91"
+        );
+        // Pinned, and never a system file of another image.
+        for refused in [
+            format!(r#"{{"ipsw": {{"zip": "Firmware/agx/armfw_g11p.im4p", {restore}}}}}"#),
+            format!(r#"{{"ipsw": {{"rootfs": "usr/sbin/BlueTool", {restore}}}, "sha256": "dd"}}"#),
+        ] {
+            let e = recipe(&refused).unwrap_err();
+            assert_eq!(e.code, Code::Format);
+            assert!(e.message.contains("needs its sha256 and a member or board"), "{}", e.message);
+        }
+    }
+
+    #[test]
     fn reads_a_kernelcache_from_another_restore_image() {
         let restore = r#""restore": {"version": "12.4", "build": "16G77", "url": "https://example.com/y.ipsw", "bytes": 200, "sha256": "11"}"#;
         let recipe = |input: &str| {
@@ -1181,7 +1226,7 @@ mod tests {
         ] {
             let e = recipe(&refused).unwrap_err();
             assert_eq!(e.code, Code::Format);
-            assert!(e.message.contains("needs its sha256 and board"), "{}", e.message);
+            assert!(e.message.contains("needs its sha256 and a member or board"), "{}", e.message);
         }
         // A board's kernel in the recipe's own image.
         let own = recipe(r#"{"ipsw": {"kernelcache": "j71tap"}}"#).unwrap();
