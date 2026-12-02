@@ -41,6 +41,10 @@ const SSH_PORT: u16 = 44;
 const PASSWORD: &str = "alpine";
 /// checkra1n's own run, then iOS's start until its SSH server answers.
 const BOOT: Duration = Duration::from_secs(120 + 300);
+/// How long checkra1n may say nothing more after an error before the start
+/// counts as failed: after "Timed out in state 1" it waits on with the
+/// device in DFU mode and never tries again (orchard#416).
+const SILENT_AFTER_ERROR: Duration = Duration::from_secs(60);
 
 fn fail(message: impl Into<String>) -> Error {
     Error::new(Code::Refused, message.into())
@@ -105,6 +109,23 @@ fn spawn_error(error: std::io::Error) -> Error {
     error.into()
 }
 
+/// checkra1n's last error, when it is its last word: "checkra1n: Timed out
+/// in state 1, …", or a USB permission timeout when it was refused the
+/// device (usb_node.rs). None while it carries on after its errors.
+fn last_word(log: &str) -> Option<Error> {
+    let line = crate::chain::strip_ansi(log.lines().rev().find(|l| !l.trim().is_empty())?);
+    let message = line.split("<Error>").nth(1)?.trim_start_matches(':').trim();
+    let failed = fail(format!("checkra1n: {message}"));
+    Some(if cfg!(target_os = "linux") && crate::usb_node::refused_in(log) { crate::usb_node::refused("checkra1n", &failed) } else { failed })
+}
+
+/// Why a start that ran out of time failed: checkra1n's own last error over
+/// usbmuxd's absence (iOS never started, so nothing started usbmuxd), else
+/// that, else that the SSH server did not come up.
+fn timed_out(log: &str, usbmuxd_down: Option<Error>) -> Error {
+    last_word(log).or(usbmuxd_down).unwrap_or_else(|| fail("checkra1n's SSH server did not come up. Unlock the device; if it stays in iOS without the checkra1n app, start again"))
+}
+
 /// Runs checkra1n until the device's SSH server answers, and returns the
 /// device's UDID.
 fn start_ios(executor: &Executor) -> Result<String> {
@@ -119,6 +140,11 @@ fn start_ios(executor: &Executor) -> Result<String> {
     // Resolved while the device is in DFU mode: its node goes away after.
     let reset_off = crate::flags::port_reset().is_some_and(|w| w.is_zero());
     let in_dfu: Vec<_> = orchard_usb::list().map(|all| all.into_iter().filter(|d| d.mode == orchard_usb::Mode::Dfu).collect()).unwrap_or_default();
+    // Linux: a device that has just entered DFU mode may not be open to this
+    // account yet; checkra1n 0.12.4 doesn't try again when refused.
+    if let [device] = in_dfu.as_slice() {
+        crate::usb_node::wait_accessible(&device.location)?;
+    }
     let replug = match in_dfu.as_slice() {
         [device] if !reset_off => crate::replug::port_control(&device.location, Path::new("/sys/bus/usb/devices")).map(|c| crate::replug::Watcher::start(log_path.clone(), c)),
         _ => None,
@@ -139,6 +165,8 @@ fn start_ios(executor: &Executor) -> Result<String> {
         }
     };
     let until = Instant::now() + BOOT;
+    let read_log = || std::fs::read(&log_path).map(|t| String::from_utf8_lossy(&t).into_owned()).unwrap_or_default();
+    let (mut seen, mut changed) = (0usize, Instant::now());
     let outcome = loop {
         std::thread::sleep(Duration::from_secs(3));
         let usbmuxd_down = match ssh_answers() {
@@ -151,10 +179,17 @@ fn start_ios(executor: &Executor) -> Result<String> {
                 break Err(fail(format!("checkra1n failed ({status}); its log: {}", log_path.display())));
             }
         }
+        let text = read_log();
+        if text.len() != seen {
+            (seen, changed) = (text.len(), Instant::now());
+        }
+        if changed.elapsed() >= SILENT_AFTER_ERROR {
+            if let Some(failed) = last_word(&text) {
+                break Err(failed);
+            }
+        }
         if Instant::now() > until {
-            break Err(usbmuxd_down.unwrap_or_else(|| {
-                fail("checkra1n's SSH server did not come up. Unlock the device; if it stays in iOS without the checkra1n app, start again")
-            }));
+            break Err(timed_out(&text, usbmuxd_down));
         }
     };
     let _ = child.kill();
@@ -560,6 +595,35 @@ mod tests {
         // An A8 on Linux, and an A7 on a Mac: no line.
         assert_eq!(on_host(failed(), "t7000", true).hint, None);
         assert_eq!(on_host(failed(), "s5l8960x", false).hint, None);
+    }
+
+    #[test]
+    fn a_failed_checkra1n_is_named_not_usbmuxd() {
+        // orchard#416, run 7: refused after the trigger, then timed out.
+        let refused = "14:24:05 <Info>: Right before trigger (this is the real bug setup)\n\
+                       14:24:05 <Error>: Couldn't open USB interface due to EACCES. Run as root maybe? (error code: -75)\n\
+                       14:24:30 <Error>: Timed out in state 1, assuming we are back to square one with this device. (error code: -31)\n";
+        let usbmuxd = || Some(Error::new(Code::NotFound, "usbmuxd is not running (Connection refused (os error 111))"));
+        let error = timed_out(refused, usbmuxd());
+        if cfg!(target_os = "linux") {
+            assert!(error.message.starts_with("USB permission: checkra1n was refused the device"), "{}", error.message);
+            assert!(error.to_string().contains("orchard setup usb"));
+        } else {
+            assert!(error.message.starts_with("checkra1n: Timed out in state 1"));
+        }
+        assert!(!error.message.contains("usbmuxd"));
+        // As root (no EACCES): checkra1n's own error.
+        let root = "14:43:17 <Info>: Right before trigger (this is the real bug setup)\n\
+                    14:43:42 <Error>: Timed out in state 1, assuming we are back to square one with this device. (error code: -31)\n";
+        assert_eq!(
+            timed_out(root, usbmuxd()).message,
+            "checkra1n: Timed out in state 1, assuming we are back to square one with this device. (error code: -31)"
+        );
+        // checkra1n went on after an error: not its last word.
+        assert!(last_word(&format!("{root}14:43:45 <Info>: Exploiting\n")).is_none());
+        // Nothing from checkra1n: usbmuxd, then the SSH server.
+        assert!(timed_out("14:43:01 <Info>: Booting...\n", usbmuxd()).message.starts_with("usbmuxd is not running"));
+        assert!(timed_out("", None).message.starts_with("checkra1n's SSH server did not come up"));
     }
 
     #[test]

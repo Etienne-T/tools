@@ -12,6 +12,16 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 ### Installer and launcher
 
+- On Linux, a start through palera1n or checkra1n begins only once the
+  computer has given your account access to the device, so the tool is no
+  longer refused it in its first moment. When a tool is refused the device
+  anyway, as it comes back on USB during the exploit, the start ends with
+  "USB permission: … was refused the device" and how to fix it (Orchard's
+  USB rule, or starting orchard with sudo), instead of "Pongo did not
+  appear on USB" or a timeout. The iOS 12 to 14 start with checkra1n
+  reports checkra1n's own failure about a minute after it gives up, instead
+  of "usbmuxd is not running" seven minutes later.
+
 - Choosing Dopamine in the Options after a start with palera1n didn't work
   now switches to Dopamine: the installer finds the device again as it is,
   and Continue installs the helper app. Before, it kept sending the device

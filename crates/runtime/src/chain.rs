@@ -142,13 +142,13 @@ fn install_bundle(executor: &Executor, session: &Session<Host>, device: &Device)
 /// Runs palera1n on the device in DFU: checks it is the user's device
 /// first, resets its USB port on Linux if it doesn't come back after
 /// checkm8, and logs palera1n's output in the cache.
-fn run_palera1n(executor: &Executor, session: &mut Session<Host>, args: &[std::ffi::OsString], seconds: u64) -> Result<()> {
+fn run_palera1n(executor: &Executor, session: &mut Session<Host>, args: &[std::ffi::OsString], seconds: u64) -> Result<std::path::PathBuf> {
     run_palera1n_from(executor, session, Mode::Dfu, args, seconds)
 }
 
 /// palera1n on the device in `from`: DFU (the exploit, with the port reset
 /// on Linux), or Pongo (palera1n carries on from there).
-fn run_palera1n_from(executor: &Executor, session: &mut Session<Host>, from: Mode, args: &[std::ffi::OsString], seconds: u64) -> Result<()> {
+fn run_palera1n_from(executor: &Executor, session: &mut Session<Host>, from: Mode, args: &[std::ffi::OsString], seconds: u64) -> Result<std::path::PathBuf> {
     let (pin, release) = crate::flags::palera1n_pin().ok_or_else(|| fail("palera1n publishes no build for this computer"))?;
     let palera1n = executor.palera1n(pin, release)?;
     run_tool(executor, session, from, "palera1n", &labelled("palera1n", release), &palera1n, args, seconds)
@@ -156,7 +156,7 @@ fn run_palera1n_from(executor: &Executor, session: &mut Session<Host>, from: Mod
 
 /// checkra1n's exploit and Pongo with `pongo_image`,
 /// with the arguments orchard's Python CLI runs it with.
-fn run_checkra1n(executor: &Executor, session: &mut Session<Host>, pongo_image: &std::path::Path, seconds: u64) -> Result<()> {
+fn run_checkra1n(executor: &Executor, session: &mut Session<Host>, pongo_image: &std::path::Path, seconds: u64) -> Result<std::path::PathBuf> {
     let (pin, release) = crate::flags::checkra1n_pin().ok_or_else(|| fail("checkra1n publishes no build for this computer"))?;
     let checkra1n = executor.palera1n(pin, release)?;
     let args: Vec<std::ffi::OsString> = ["-E", "-p", "-v", "-n", "-k"].iter().map(Into::into).chain([pongo_image.as_os_str().to_owned()]).collect();
@@ -487,12 +487,18 @@ fn step(text: &str) {
 }
 
 /// One run of the tool that takes the device on from `from`, its output in
-/// a log of its own and followed while it runs.
-fn run_tool(executor: &Executor, session: &mut Session<Host>, from: Mode, name: &str, label: &str, palera1n: &std::path::Path, args: &[std::ffi::OsString], seconds: u64) -> Result<()> {
+/// a log of its own and followed while it runs; returns that log. A failure
+/// whose log shows the tool was refused the device is a USB permission
+/// timeout (usb_node.rs).
+fn run_tool(executor: &Executor, session: &mut Session<Host>, from: Mode, name: &str, label: &str, palera1n: &std::path::Path, args: &[std::ffi::OsString], seconds: u64) -> Result<std::path::PathBuf> {
     if !now_in(session, from)? {
         return Err(fail(if from == Mode::Dfu { "the device is no longer in DFU mode" } else { "the device is not in Pongo" }));
     }
     let location = session.device().location.clone();
+    // Linux: the device has just shown up in this mode (a replug, Pongo
+    // after the exploit); the tool opens it once, and only after udev gave
+    // this account access.
+    crate::usb_node::wait_accessible(&location)?;
     if let Some(ecid) = &session.identity().ecid {
         orchard_cache::runlog::hide(ecid);
     }
@@ -565,7 +571,7 @@ fn run_tool(executor: &Executor, session: &mut Session<Host>, from: Mode, name: 
                 step(&format!("{label} did not end within {seconds} s: ended by orchard"));
                 let _ = child.kill();
                 let _ = child.wait();
-                break Err(fail(format!("{name} did not finish")));
+                break Err(crate::usb_node::explain(name, &log_path, fail(format!("{name} did not finish"))));
             }
             // From DFU mode, iOS on USB means the device restarted normally:
             // this start can't work any more, whatever palera1n still waits for.
@@ -601,9 +607,10 @@ fn run_tool(executor: &Executor, session: &mut Session<Host>, from: Mode, name: 
     }
     let status = status?;
     if !status.success() {
-        return Err(fail(last_error(&log_path).unwrap_or_else(|| format!("{name} failed ({status})"))));
+        let failed = fail(last_error(&log_path).unwrap_or_else(|| format!("{name} failed ({status})")));
+        return Err(crate::usb_node::explain(name, &log_path, failed));
     }
-    Ok(())
+    Ok(log_path)
 }
 
 /// palera1n's last error line, without colors and timestamp: "palera1n:
@@ -703,8 +710,9 @@ fn into_pongo(executor: &Executor, session: &mut Session<Host>, pongo_image: &st
             Tool::Checkra1n => run_checkra1n(executor, session, pongo_image, PALERA1N_SECONDS),
             Tool::Palera1n => run_palera1n(executor, session, &args, PALERA1N_SECONDS),
         };
+        let name = if with == Tool::Checkra1n { "checkra1n" } else { "palera1n" };
         let failed = match ran {
-            Ok(()) => {
+            Ok(log) => {
                 let deadline = Instant::now() + Duration::from_secs(PONGO_SECONDS);
                 loop {
                     if now_in(session, Mode::Pongo)? {
@@ -714,7 +722,9 @@ fn into_pongo(executor: &Executor, session: &mut Session<Host>, pongo_image: &st
                         return Err(fail(format!("{RESTARTED} of starting Pongo")));
                     }
                     if Instant::now() > deadline {
-                        break fail("Pongo did not appear on USB");
+                        // The tool said it started Pongo: one refused open
+                        // on the way is what went wrong.
+                        break crate::usb_node::explain(name, &log, fail("Pongo did not appear on USB"));
                     }
                     std::thread::sleep(Duration::from_millis(250));
                 }
@@ -857,7 +867,7 @@ pub fn boot_ipados_with(executor: &Executor, session: &mut Session<Host>, overla
     // palera1n goes on from its own Pongo start.
     into_pongo(executor, session, &ours, Tool::Palera1n)?;
     let second = vec![std::ffi::OsString::from("-l"), "-o".into(), overlay.as_os_str().to_owned(), "-k".into(), ours.into_os_string()];
-    run_palera1n_from(executor, session, Mode::Pongo, &second, IPADOS_SECONDS)
+    run_palera1n_from(executor, session, Mode::Pongo, &second, IPADOS_SECONDS).map(|_| ())
 }
 
 /// The launcher's loader, by the boot route: palera1n or checkra1n → Pongo →
