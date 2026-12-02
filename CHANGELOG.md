@@ -12,6 +12,11 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 ### Installer and launcher
 
+- Choosing Dopamine in the Options after a start with palera1n didn't work
+  now switches to Dopamine: the installer finds the device again as it is,
+  and Continue installs the helper app. Before, it kept sending the device
+  back into DFU mode for palera1n.
+
 - Installing the helper app with an Apple ID (xtool, on Linux and on a Mac
   without Xcode) shows what xtool says, line by line, in the installer's
   Details and the run log, like palera1n's output, and gets through
