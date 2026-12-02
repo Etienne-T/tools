@@ -508,6 +508,31 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// DFU mode without a boot ROM mark is kDFU on a board that is entered
+    /// that way (`[boot] entries`), where the route starts as from pwned DFU;
+    /// on any other board it is the untouched boot ROM.
+    #[test]
+    fn unmarked_dfu_is_kdfu_on_a_board_entered_through_kdfu() {
+        let root = std::env::temp_dir().join(format!("orchard-kdfu-{}", std::process::id()));
+        let write = |path: &str, text: &str| {
+            std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+            std::fs::write(root.join(path), text).unwrap();
+        };
+        for (board, number, entries) in [("phone", 2, "[boot]\nentries = [\"kdfu\"]\n"), ("pad", 4, "")] {
+            write(
+                &format!("devices/{board}/device.toml"),
+                &format!("[device]\nname = \"{board}\"\n[match.dfu]\nchip = 0x8950\nboard = {number}\n{entries}[support]\nstatus = \"supported\"\n"),
+            );
+        }
+        write("chips/s5l8950x.toml", "cpid = 0x8950\nname = \"A6\"\nsoc = \"s5l8950x\"\narchitecture = \"arm\"\n");
+        let catalog = Catalog::open(&root).unwrap();
+        let mode = |serial: &str| identify(&catalog, &usb(orchard_usb::Mode::Dfu, serial)).unwrap().mode;
+        assert_eq!(mode("CPID:8950 BDID:02 ECID:0011223344556677"), UsbMode::PwnedDfu);
+        assert_eq!(mode("CPID:8950 BDID:04 ECID:0011223344556677"), UsbMode::Dfu);
+        assert_eq!(mode("CPID:8950 BDID:04 ECID:0011223344556677 PWND:[checkm8]"), UsbMode::PwnedDfu);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     fn seen(ecid: &str, mode: UsbMode) -> Seen {
         Seen {
             device: Device {
