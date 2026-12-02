@@ -262,6 +262,29 @@ fn is_question(line: &str) -> bool {
     line.ends_with(':') || line.ends_with('?') || lower.ends_with("[y/n]") || lower.ends_with("(y/n)")
 }
 
+/// The question a tool that failed asked last, when it gave up on it: with
+/// no input, xtool's own prompt reads the input's end and prints
+/// "Cancelled." (in a pseudo-terminal on the prompt's line: "Trust this
+/// device? Cancelled."). A question among its last lines, or one followed
+/// on its line by a few words only.
+fn gave_up_asking(lines: &[String]) -> Option<String> {
+    for line in lines.iter().rev().take(3) {
+        if line.starts_with("Error") {
+            continue;
+        }
+        if is_question(line) {
+            return Some(line.trim().to_owned());
+        }
+        for (at, _) in line.char_indices().rev().filter(|(_, c)| matches!(c, ':' | '?' | ']' | ')')) {
+            let (asked, after) = line.split_at(at + 1);
+            if is_question(asked) && after.trim().len() <= 20 && after.trim().split_whitespace().count() <= 2 {
+                return Some(asked.trim().to_owned());
+            }
+        }
+    }
+    None
+}
+
 /// `text` as readable lines: the finished ones (ended by a newline or a
 /// carriage return), each trimmed, and the unfinished rest.
 fn split_lines(text: &str) -> (Vec<String>, String) {
@@ -343,6 +366,11 @@ pub(crate) fn run_followed(command: &mut Command, log: (std::fs::File, std::path
     let ended = ended?;
     let (mut lines, rest) = split_lines(&read());
     lines.extend((!rest.is_empty()).then_some(rest));
+    // A failure right after a question: the question is what to say.
+    let ended = match ended {
+        Ended::Exited(status) if !status.success() && watch.question.is_some() => gave_up_asking(&lines).map_or(Ended::Exited(status), Ended::Asked),
+        ended => ended,
+    };
     Ok(Followed { ended, lines })
 }
 
@@ -990,6 +1018,29 @@ mod tests {
             Ended::Asked(question) => assert_eq!(question, "Revoke the old certificate?"),
             other => panic!("not asked: {other:?}"),
         }
+    }
+
+    /// xtool in the installer window: its prompt reads the input's end,
+    /// it prints "Cancelled." and fails (tools#129).
+    #[test]
+    fn a_question_the_tool_cancels_by_itself_is_surfaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let ran = run_followed(
+            &mut tool("echo 'Installing'; printf 'A certificate exists already. Revoke it? [y/n] '; read a; echo 'Cancelled.'; exit 1"),
+            log(&dir),
+            &watch(Duration::from_secs(20), Some(Duration::from_secs(5))),
+            &|_| {},
+        )
+        .unwrap();
+        match ran.ended {
+            Ended::Asked(question) => assert_eq!(question, "A certificate exists already. Revoke it? [y/n]"),
+            other => panic!("not asked: {other:?}"),
+        }
+        let lines = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(gave_up_asking(&lines(&["Signing", "Trust this device? Cancelled."])).as_deref(), Some("Trust this device?"));
+        assert_eq!(gave_up_asking(&lines(&["Trust this device?", "Cancelled."])).as_deref(), Some("Trust this device?"));
+        assert_eq!(gave_up_asking(&lines(&["Signing", "Error: no device found"])), None);
+        assert_eq!(gave_up_asking(&lines(&["Installed: 3 files copied to the device"])), None);
     }
 
     #[test]

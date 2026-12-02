@@ -706,6 +706,10 @@ fn xtool_failure(what: &str, ran: &crate::chain::Followed) -> Error {
     fail(match &ran.ended {
         Ended::Asked(question) => std::format!("xtool is asking: {question}{said}"),
         Ended::TimedOut => std::format!("{what}: xtool did not finish within {} minutes and was stopped{said}", XTOOL_INSTALL.as_secs() / 60),
+        // Its prompt read the input's end, and the question did not show.
+        Ended::Exited(_) if ran.lines.last().is_some_and(|l| l.ends_with("Cancelled.")) => {
+            std::format!("{what}: xtool asked a question that cannot be answered here, and cancelled{said}")
+        }
         Ended::Exited(status) => std::format!("{what} (xtool: {status}){said}"),
     })
 }
