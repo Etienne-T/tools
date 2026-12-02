@@ -75,6 +75,17 @@ and they are kept in the cache by their SHA-256.
 
 `install` builds a board's peripheral firmware by itself.
 
+The `z2fw-from-mtprops@4` peripheral step takes `input`, `profile`,
+`packet = "Z2"` and `hbpp_version` (259 or 260). It checks each packet
+against that HBPP framing, writes configuration before upload, and inserts
+dynamic calibration records immediately after the sole RequestCalibration
+item in the boot sequence. A missing or repeated request is refused. The
+older `@2` output and order are unchanged. The kernel must honor the
+container's HBPP configuration word for dynamic calibration: CONFIG's
+validity mask bit 11 selects zero-based word 10, which holds 0x103 (full
+payload word count) or 0x104 (word count minus one). The D21 backend keeps
+its existing minus-one behavior when that bit is absent.
+
 ## Firmware keys
 
 Boot firmware is built from Apple's, which is encrypted. The keys
