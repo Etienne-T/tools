@@ -389,6 +389,15 @@ fn continue_from_recovery_starts_at_the_steps_and_from_dfu_at_once() {
 }
 
 #[test]
+fn auto_boot_failing_before_start_changes_nothing() {
+    let app = App::Installer;
+    let s = run_ready();
+    let (after, e) = update(app, s.clone(), Event::RecoveryFailed("the device is no longer in recovery mode".into()));
+    assert!(e.is_empty());
+    assert_eq!(after, s, "no problem shown before Start");
+}
+
+#[test]
 fn skip_needs_confirmation_then_leads_into_the_install() {
     let app = App::Installer;
     let (s, _) = run(app, State::start(), vec![dfu(ipad6()), Event::Skip]);
