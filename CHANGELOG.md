@@ -40,6 +40,9 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 ### Installer and launcher
 
+- The installer's last screen says in one plain sentence how to get back to
+  the system later, with the new Orchard app, instead of an extra line saying
+  where Orchard is.
 - The installer shows the device's own short name to sign in with
   (`ssh ipad`), and on a Mac a yellow hint to allow the accessory, now also
   on the end screen, where the started system asks for it again.
