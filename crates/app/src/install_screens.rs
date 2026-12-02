@@ -1059,7 +1059,7 @@ fn starting(took: Option<std::time::Duration>, ready: bool, ssh: Option<String>,
                 .child(heading("Starting it again later"))
                 .child({
                     // "Orchard" in the accent: the app to open.
-                    let text_35 = orchard_flow::for_device(&format!("After a restart your iPad starts iPadOS as usual. To start {}, open the Orchard app on this computer and connect your iPad.", sys())).to_owned();
+                    let text_35 = orchard_flow::for_device(&format!("Your iPad starts iPadOS again after a restart. To get back to {}, open the new Orchard app on this computer and plug in your iPad.", sys())).to_owned();
                     let at = text_35.find("Orchard").unwrap();
                     let blue = gpui::HighlightStyle { color: Some(c(BLUE)), ..Default::default() };
                     div()
@@ -1101,13 +1101,14 @@ pub(crate) fn gradient_text(text: &str) -> gpui::StyledText {
     gpui::StyledText::new(text.to_owned()).with_highlights(runs)
 }
 
-/// Where the installer put Orchard, or why it couldn't (every error shows).
+/// Orchard while the installer still sets it up, or why it couldn't (every
+/// error shows). Once it is in place the paragraph above says all: "the new
+/// Orchard app".
 fn launcher_line() -> Option<Div> {
-    let line = |text: String, color: u32| div().w(px(342.)).font_family(MONO).text_size(px(13.)).line_height(px(19.)).text_color(c(color)).child(text);
+    let line = |text: String, color: u32| div().w_full().text_size(px(14.)).line_height(px(21.)).text_color(c(color)).child(text);
     match crate::LAUNCHER_SETUP.lock().unwrap().clone() {
         None if crate::STAMP.get().and_then(|s| s.as_ref()).and_then(|s| s.launcher_here()).is_some() => Some(line("Setting up Orchard…".into(), SUBTITLE)),
-        None => None,
-        Some(Ok(at)) => Some(line(format!("Orchard is in {at}"), SUBTITLE)),
+        None | Some(Ok(_)) => None,
         Some(Err(e)) => Some(line(format!("Orchard couldn't be set up: {e}"), RED)),
     }
 }
