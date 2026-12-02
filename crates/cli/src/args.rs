@@ -228,8 +228,8 @@ pub enum Command {
     /// Get one of the things doctor lists as missing; without a name, show
     /// them
     Setup {
-        /// What to get, as doctor names it: usb, usbmuxd, window, podman,
-        /// git, python
+        /// What to get, as doctor names it: usb, usbmuxd, usbipd (WSL),
+        /// window, podman, git, python
         names: Vec<String>,
         /// Only what is missing, after asking on the terminal (for the
         /// install scripts; never fails)

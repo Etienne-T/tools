@@ -344,8 +344,14 @@ impl<O: Observer> Driver<O> {
                         let device = next.state.device().cloned();
                         std::thread::spawn(move || {
                             let token = crate::overlay::Identity::random().token_hex();
+                            // The chip from the board data, for what a failure says.
+                            let soc = device
+                                .as_ref()
+                                .and_then(|d| Catalog::open(&executor.data().ok()?).and_then(|c| c.chip(c.board(&d.board)?.chip)).ok())
+                                .map(|chip| chip.soc)
+                                .unwrap_or_default();
                             let started = crate::overlay::Companion::embedded()
-                                .and_then(|companion| crate::access_checkra1n::companion(&executor, &companion.helper, &token, orchard_flow::system_name()));
+                                .and_then(|companion| crate::access_checkra1n::companion(&executor, &soc, &companion.helper, &token, orchard_flow::system_name()));
                             match (started, device) {
                                 (Ok(session), Some(device)) => {
                                     let _ = jobs.send(CompanionJob::Attach { udid: session.udid.clone(), device, token });

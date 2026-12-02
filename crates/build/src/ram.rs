@@ -105,10 +105,16 @@ fn assemble_directory(
     let overlay = directory.join("rootfs");
     let mut files = overlay_files(&overlay)?;
     let tools = components::tools(build, &board)?;
-    // The static tools orchard's RAM tools list names; the project's own
-    // rootfs/ files come first.
+    // The static tools the project asks for (all without `tools`), placed
+    // as orchard's RAM tools list says; the project's own rootfs/ files
+    // come first.
+    let chosen = chosen_tools(
+        components::ram_tools(&tools)?,
+        &settings,
+        &directory.join(project::NAME),
+    )?;
     let mut modes = BTreeMap::new();
-    for tool in components::ram_tools(&tools)? {
+    for tool in chosen {
         if !files.contains_key(&tool.path) {
             files.insert(tool.path.clone(), tools.join(&tool.name));
             modes.insert(tool.path, tool.mode);
@@ -192,6 +198,51 @@ fn assemble_directory(
             .to_owned(),
         commands: PathBuf::new(),
     })
+}
+
+/// The tools of orchard's RAM tools list `listed` the payload `settings`
+/// ask for, in their order: all of them without `tools`. A name the list
+/// lacks is refused, and so is a USB session without its SSH server.
+fn chosen_tools(
+    listed: Vec<components::RamTool>,
+    settings: &project::Payload,
+    file: &Path,
+) -> Result<Vec<components::RamTool>> {
+    let Some(wanted) = &settings.tools else {
+        return Ok(listed);
+    };
+    let names = || {
+        let names: Vec<&str> = listed.iter().map(|tool| tool.name.as_str()).collect();
+        if names.is_empty() {
+            "none".to_owned()
+        } else {
+            names.join(", ")
+        }
+    };
+    let mut chosen = Vec::new();
+    for name in wanted {
+        let Some(tool) = listed.iter().find(|tool| tool.name == *name) else {
+            return Err(invalid(format!(
+                "{}: tools names {name}, which orchard's RAM tools list \
+                 (boot/initramfs/recovery/ram-tools.toml) lacks; it has {}",
+                file.display(),
+                names()
+            )));
+        };
+        chosen.push(tool.clone());
+    }
+    // The USB session helper starts Dropbear for `orchard shell` and `exec`.
+    let ssh = ["dropbear", "dropbearkey"];
+    if settings.transport && !ssh.iter().all(|n| wanted.iter().any(|w| w == n)) {
+        return Err(invalid(format!(
+            "{}: the USB session helper needs dropbear and dropbearkey in tools",
+            file.display()
+        ))
+        .hint(
+            "add them to tools, or set transport = false under [payload] to leave the session out",
+        ));
+    }
+    Ok(chosen)
 }
 
 fn pretty(value: &Value) -> String {
@@ -795,6 +846,53 @@ mod tests {
     }
 
     #[test]
+    fn a_payload_carries_the_tools_its_project_names() {
+        let tool = |name: &str| components::RamTool {
+            name: name.to_owned(),
+            path: format!("usr/sbin/{name}"),
+            mode: 0o755,
+        };
+        let listed = || ["dropbear", "dropbearkey", "iw", "sfdisk"].map(tool).to_vec();
+        let file = Path::new("p/orchard.toml");
+        let settings = |transport, tools: Option<&[&str]>| project::Payload {
+            transport,
+            tools: tools.map(|t| t.iter().map(|n| (*n).to_owned()).collect()),
+            ..project::Payload::default()
+        };
+        let names = |chosen: Vec<components::RamTool>| -> Vec<String> {
+            chosen.into_iter().map(|t| t.name).collect()
+        };
+        // Without tools, every tool of orchard's list.
+        let all = chosen_tools(listed(), &settings(true, None), file).unwrap();
+        assert_eq!(names(all), ["dropbear", "dropbearkey", "iw", "sfdisk"]);
+        // With it, exactly those, in its order; none at all is fine too.
+        let some = settings(true, Some(&["iw", "dropbearkey", "dropbear"]));
+        let some = chosen_tools(listed(), &some, file).unwrap();
+        assert_eq!(names(some), ["iw", "dropbearkey", "dropbear"]);
+        assert!(chosen_tools(listed(), &settings(false, Some(&[])), file)
+            .unwrap()
+            .is_empty());
+        // A name orchard's list lacks names the list and what it has.
+        let unknown = settings(false, Some(&["iw", "kexec"]));
+        let error = chosen_tools(listed(), &unknown, file).unwrap_err();
+        for part in [
+            "p/orchard.toml",
+            "tools names kexec",
+            "ram-tools.toml",
+            "dropbear, dropbearkey, iw, sfdisk",
+        ] {
+            assert!(error.message.contains(part), "{part}: {}", error.message);
+        }
+        // The USB session's SSH server comes with it.
+        let error = chosen_tools(listed(), &settings(true, Some(&["iw"])), file).unwrap_err();
+        assert!(
+            error.message.contains("needs dropbear and dropbearkey"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
     fn this_computers_ram_key_is_made_once_and_private() {
         let dir = tempfile::tempdir().unwrap();
         let first = authorized_keys(dir.path()).unwrap();
@@ -1009,6 +1107,28 @@ PY
                 && commands.contains("kernel/build bb2 --resume"),
             "{commands}"
         );
+
+        // A project that names its tools gets exactly those, from the
+        // cached tools; its own rootfs/ file still wins over a listed path.
+        std::fs::create_dir_all(directory.join("rootfs/usr/bin")).unwrap();
+        std::fs::write(directory.join("rootfs/usr/bin/wpa_cli"), "mine\n").unwrap();
+        std::fs::write(
+            directory.join("orchard.toml"),
+            "name = \"p\"\n[payload]\ntransport = false\ntools = [\"wpa_cli\", \"orchard-new\"]\n",
+        )
+        .unwrap();
+        build_directory(&again, &directory, &choice, &given).unwrap();
+        let listing = std::fs::read_to_string(out.join("initramfs.cpio.gz")).unwrap();
+        for line in ["usr/libexec/orchard/orchard-new 700", "usr/bin/wpa_cli 644"] {
+            assert!(listing.lines().any(|l| l == line), "{line} not in:\n{listing}");
+        }
+        for left_out in [
+            "usr/sbin/dropbear ",
+            "usr/sbin/sfdisk ",
+            "usr/sbin/orchard-warm-restart ",
+        ] {
+            assert!(!listing.contains(left_out), "{left_out} in:\n{listing}");
+        }
 
         // A project of another kind, or without init, is refused.
         std::fs::remove_file(directory.join("init")).unwrap();

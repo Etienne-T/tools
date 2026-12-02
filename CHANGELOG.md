@@ -11,6 +11,62 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 ### Command line
 
+- On Windows (WSL), orchard hands the device to WSL by itself in each of
+  its modes: the first time a command, the installer or the launcher looks
+  for a device, it shares every USB identity of the device with WSL through
+  usbipd-win after one Windows administrator prompt, and keeps it attached
+  while it restarts into recovery, DFU, Pongo, m1n1 and Linux. Before, a
+  flow waited forever as soon as the device changed modes. Without
+  usbipd-win orchard offers to install it; `orchard setup usbipd` does it
+  all explicitly and `orchard doctor` reports it.
+
+- `orchard update` says which release it installed and which it replaced
+  ("orchard 0.3.14 is installed (was 0.3.11)") instead of a build's commit,
+  and gets past a moment's server error from GitHub, which stopped it with
+  "http status: 500". `--nightly` still names the build.
+- Firmware recipes can take the speaker protection firmware of the iPhone
+  XR's audio codec from the IPSW (`cs42l75-clp@1`, from
+  `Firmware/N841_CallanFirmware.im4p`): without it the XR's speakers stay
+  silent under Linux.
+- The 32-bit boards (iPad 2, iPad mini, iPad 3, iPad 4, iPhone 5) start
+  from kDFU, which their jailbroken iOS enters with kloader: `run`,
+  `install` and `launch` take a board the data lists with the `kdfu` entry
+  in DFU mode without a mark as ready, as they take a Pico's checkm8, and
+  then start it by the same `ibss` route as every other board (patched iBSS
+  and iBEC, Apple's device tree, m1n1's 32-bit build, `bootx`). The device
+  tree now goes decrypted where its key is known, which an iBEC started from
+  kDFU needs; a DFU mode that turns out to be the untouched boot ROM is said
+  so instead of a timeout.
+
+### Installer and launcher
+
+- The installer shows the device's own short name to sign in with
+  (`ssh ipad`), and on a Mac a yellow hint to allow the accessory, now also
+  on the end screen, where the started system asks for it again.
+- When checkra1n's start fails on Linux for an A7 device, the installer and
+  `orchard resize --checkra1n` say under the error that checkra1n's Linux
+  build doesn't support A7 devices officially and that this step can be run
+  from a Mac while the rest of the install works from Linux.
+
+## [0.3.14] - 2026-12-02
+
+### Installer and launcher
+
+- On iOS 12 to 14 (A7 to A11) the storage split no longer waits forever at
+  "Starting your iPad": checkra1n's start now brings its loader and SSH
+  server into iOS, which the split goes through. It runs checkra1n 0.12.4
+  for this, as `orchard resize --checkra1n` does too; the 0.1337.3 used so
+  far booted iOS without them. On an Apple silicon Mac this checkra1n needs
+  Rosetta, and the run says so when it is missing.
+
+## [0.3.13] - 2026-12-02
+
+### Command line
+
+- A RAM payload's `orchard.toml` can name the static tools it carries
+  (`tools = ["dropbear", "dropbearkey", "iw"]` under `[payload]`), from
+  orchard's RAM tools list; a name the list lacks is refused with what it
+  has. Without the setting a payload carries every tool, as before.
 - The iPad 8's touch firmware can be made: firmware recipes can send a
   touch image in the small pieces the iPad 8's touch controller takes
   (`z2fw-from-mtfw@2`), and two more of its calibrations reach the
@@ -21,6 +77,11 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 - On Linux, allowing USB access no longer fails when the desktop's password
   dialog can't authorise (WSL, sessions without a polkit agent): the terminal's
   sudo asks instead. On WSL it asks there right away.
+- Installing a system (`orchard install` and the installer app) uses the
+  device data, boot routes and firmware recipes of the orchard release the
+  system was built on, so they match the kernel and boot files it installs.
+  A release that doesn't name one, and the launcher, use orchard's newest
+  release as before; `--data` and `ORCHARD_DATA` still come first.
 
 ## [0.3.12] - 2026-12-01
 
