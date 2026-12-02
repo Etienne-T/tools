@@ -2,8 +2,11 @@
 //! guided run into DFU mode (orchard_flow::recovery): to start normally if
 //! the run is given up, and to restart while the user holds the buttons.
 //! The same commands the recovery-dfu session used with irecovery.
+//! `orchard recovery auto-boot` sets auto-boot with the same code
+//! ([`set_auto_boot`]).
 use orchard_flow::{DeviceId, Event};
 use orchard_usb::recovery::Recovery;
+use orchard_usb::{Kind, Sent};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
@@ -19,12 +22,43 @@ fn open(id: &DeviceId) -> Result<Recovery, String> {
     Recovery::open(device).map_err(|e| e.to_string())
 }
 
+/// How long a new auto-boot setting holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kept {
+    /// Saved: it holds across restarts.
+    Saved,
+    /// iBoot rejected `saveenv`, as iOS 18's iBoot does: the setting holds
+    /// until the device next restarts.
+    UntilRestart,
+}
+
+/// Sets auto-boot to `on` and saves it, with `run` sending one iBoot
+/// command. A rejected `saveenv` is not a failure: the setting is in place
+/// for now (Kept::UntilRestart). A failure names the command.
+pub fn set_auto_boot(
+    mut run: impl FnMut(&str) -> Result<Sent, orchard_usb::Error>,
+    on: bool,
+) -> Result<Kept, orchard_usb::Error> {
+    let named = |command: &str, mut e: orchard_usb::Error| {
+        e.detail = format!("{command}: {}", e.detail);
+        e
+    };
+    let set = if on { "setenv auto-boot true" } else { "setenv auto-boot false" };
+    run(set).map_err(|e| named(set, e))?;
+    match run("saveenv") {
+        Ok(_) => Ok(Kept::Saved),
+        Err(e) if e.kind == Kind::Stall => Ok(Kept::UntilRestart),
+        Err(e) => Err(named("saveenv", e)),
+    }
+}
+
 /// Entering recovery by software leaves auto-boot off: set it back on and
 /// save it, so a run given up starts the system instead of recovery again.
 fn prepare(id: &DeviceId) -> Result<(), String> {
     let mut recovery = open(id)?;
-    for command in ["setenv auto-boot true", "saveenv"] {
-        recovery.command(command, TIMEOUT).map_err(|e| format!("{command}: {e}"))?;
+    let kept = set_auto_boot(|c| recovery.command(c, TIMEOUT), true).map_err(|e| e.to_string())?;
+    if kept == Kept::UntilRestart {
+        eprintln!("{} recovery: saveenv rejected; auto-boot holds until the next restart", crate::install::stamp());
     }
     Ok(())
 }
@@ -49,4 +83,42 @@ pub fn spawn(id: DeviceId, restart_it: bool, events: Sender<Event>) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn failure(kind: Kind) -> orchard_usb::Error {
+        orchard_usb::Error { action: "recovery command", kind, detail: "the device rejected the request".into() }
+    }
+
+    /// Runs set_auto_boot against a device that answers `saveenv` with
+    /// `saveenv`, and returns the outcome and the commands sent.
+    fn run(on: bool, saveenv: Result<Sent, orchard_usb::Error>) -> (Result<Kept, orchard_usb::Error>, Vec<String>) {
+        let mut sent = Vec::new();
+        let kept = set_auto_boot(
+            |c| {
+                sent.push(c.to_owned());
+                if c == "saveenv" { saveenv.clone() } else { Ok(Sent::Acknowledged) }
+            },
+            on,
+        );
+        (kept, sent)
+    }
+
+    #[test]
+    fn sets_and_saves_auto_boot() {
+        let (kept, sent) = run(true, Ok(Sent::Acknowledged));
+        assert_eq!(kept.unwrap(), Kept::Saved);
+        assert_eq!(sent, ["setenv auto-boot true", "saveenv"]);
+        assert_eq!(run(false, Ok(Sent::Acknowledged)).1, ["setenv auto-boot false", "saveenv"]);
+    }
+
+    #[test]
+    fn a_rejected_saveenv_holds_until_the_next_restart() {
+        assert_eq!(run(true, Err(failure(Kind::Stall))).0.unwrap(), Kept::UntilRestart);
+        let (kept, _) = run(true, Err(failure(Kind::Disconnected)));
+        assert!(kept.unwrap_err().detail.starts_with("saveenv: "));
+    }
 }

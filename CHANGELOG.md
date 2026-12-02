@@ -44,6 +44,15 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 ### Command line
 
+- A device stuck in recovery mode starts iOS again with one command:
+  `orchard recovery auto-boot on` switches auto-boot on, saves it and
+  restarts the device (`--no-reboot` leaves it in recovery mode;
+  `orchard recovery auto-boot off` switches it off). Where iBoot refuses to
+  save settings, as on iOS 18, it says the setting holds until the next
+  restart only and restarts the device anyway. The installer's guided run
+  into DFU mode no longer stops on that refusal either ("the device
+  rejected the request").
+
 - Boot and firmware data can take an archive member from another pinned
   restore image, as the A12's GPU firmware from iOS 17.1.1 for an iBoot from
   18.7.10 needs.

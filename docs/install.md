@@ -159,6 +159,9 @@ trusting the Apple ID, opening the app) and goes on when the app answers;
   right moment. Esc (or q) stops it until that restart has gone out. When
   the device comes back in recovery mode instead, the steps stand again.
   DFU mode reached by hand counts as before; t shows tips.
+- **Left in recovery mode**: `orchard recovery auto-boot on` switches
+  auto-boot back on, saves it and restarts the device into iOS
+  ([low-level.md](low-level.md#recovery)).
 - **Without a terminal** (stdin or stderr is piped or redirected): nobody
   can press Enter, so the DFU steps show, and the run waits for DFU mode
   reached by hand. With `--json` the `recovery` events are written either
