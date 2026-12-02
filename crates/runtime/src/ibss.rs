@@ -277,7 +277,12 @@ fn start_arm(
         return Err(Error::new(Code::NotFound, "the firmware's keys are not in the board data, and no tool of ours reads them from this chip").hint("give them with --keys FILE"));
     }
     let images = firmware.finish(store)?;
-    let devicetree = plan.input(board, store, "DeviceTree")?;
+    // Decrypted where its key is known; from kDFU (no boot ROM mark) it has
+    // to be, since iOS turned the device's key off.
+    let (devicetree, plain) = plan.img3_devicetree(board, store, keys)?;
+    if !plain && session.device().identity.pwned.is_none() {
+        return Err(Error::new(Code::NotFound, "the board data has no key for Apple's device tree, which the iBEC takes only decrypted after kDFU").hint("give it with --keys FILE, or start from a boot ROM that checkm8 from a Pico entered"));
+    }
 
     let mut recovery = into_ibec(session, &images, say)?;
     say("Sending the device tree");
@@ -300,6 +305,7 @@ pub(crate) fn into_ibec(session: &mut Session<Host>, images: &boot_firmware::Ima
     if session.check()?.mode != Mode::Dfu {
         return Err(fail("the device is no longer in DFU mode"));
     }
+    let kdfu = session.device().identity.pwned.is_none();
     match session.device().identity.pwned.clone().as_deref() {
         Some("checkm8") => {
             say("Starting the patched iBSS on the entered boot ROM");
@@ -326,7 +332,15 @@ pub(crate) fn into_ibec(session: &mut Session<Host>, images: &boot_firmware::Ima
     }
     std::thread::sleep(Duration::from_secs(1));
     say("Waiting for the patched iBEC");
-    session.wait_for(Mode::Recovery, Duration::from_secs(60))?;
+    match session.wait_for(Mode::Recovery, Duration::from_secs(60)) {
+        // What took the upload was a boot ROM nothing entered, not kDFU.
+        Err(e) if kdfu && e.code == Code::Timeout => {
+            return Err(fail("the patched iBEC did not start: in DFU mode without a mark, only the iBSS of kDFU takes it").hint(
+                "enter kDFU from the device's jailbroken iOS, or let checkm8 from a Pico enter the boot ROM (`orchard devices` then shows checkm8 under Pwned)",
+            ))
+        }
+        other => other?,
+    };
     let opening = Instant::now() + session.timeout(Duration::from_secs(10))?;
     loop {
         match session.recovery() {
