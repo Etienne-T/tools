@@ -44,6 +44,13 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 ### Command line
 
+- After a first install, new terminals find `orchard`. Where `~/.local/bin`
+  wasn't on PATH yet (Linux Mint and other distributions add it only if it
+  existed at login), install.sh adds it once to the shell's startup file
+  (bash, zsh or fish, in the home directory) and prints the one command that
+  makes `orchard` work in the current terminal too. Before, every new
+  terminal said "orchard: command not found" until the next login.
+
 - A device stuck in recovery mode starts iOS again with one command:
   `orchard recovery auto-boot on` switches auto-boot on, saves it and
   restarts the device (`--no-reboot` leaves it in recovery mode;
@@ -56,6 +63,7 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 - Boot and firmware data can take an archive member from another pinned
   restore image, as the A12's GPU firmware from iOS 17.1.1 for an iBoot from
   18.7.10 needs.
+
 - On Windows (WSL), orchard hands the device to WSL by itself in each of
   its modes: the first time a command, the installer or the launcher looks
   for a device, it shares every USB identity of the device with WSL through
