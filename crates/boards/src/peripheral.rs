@@ -89,6 +89,10 @@ enum Touch {
     Packets {
         packet: String,
     },
+    PacketsRequested {
+        packet: String,
+        hbpp_version: u64,
+    },
     Gen1 {
         packet: String,
         values: [u64; 5],
@@ -305,6 +309,10 @@ fn touch(data: &[u8], profile: &str, kind: &Touch) -> Result<Vec<u8>> {
         Touch::Z2PacketN1(board) => z2fw::from_z2_packet_n1(&mtprops()?, board)?,
         Touch::Z2PacketsN1(board) => z2fw::from_z2_packets_n1(&mtprops()?, board)?,
         Touch::Packets { packet } => z2fw::from_packets(&mtprops()?, packet)?,
+        Touch::PacketsRequested {
+            packet,
+            hbpp_version,
+        } => z2fw::from_packets_requested(&mtprops()?, packet, *hbpp_version)?,
         Touch::Gen1 {
             packet,
             values: [touch_maximum, prox_maximum, fll_mval, ref_clk_div, clk32_clock_enable],
@@ -484,6 +492,13 @@ fn parse(raw: &catalog::Step, recipe: &Recipe) -> Result<Option<Step>> {
                 ],
             )
         }
+        "z2fw-from-mtprops@4" => (
+            touch(Touch::PacketsRequested {
+                packet: string("packet")?,
+                hbpp_version: int("hbpp_version")?,
+            })?,
+            &["hbpp_version", "packet", "profile"],
+        ),
         "z2fw-from-mtfw@1" => (
             touch(Touch::Mtfw {
                 otp_preflight: flag("otp_preflight")?,

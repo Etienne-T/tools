@@ -371,6 +371,70 @@ pub fn from_packets(p: &Profile, packet: &str) -> Result<Vec<u8>> {
     Ok(container(&records))
 }
 
+/// `z2fw-from-mtprops@4`: configure the declared HBPP framing before upload,
+/// then supply dynamic calibration at the boot sequence's request for it.
+/// Unlike @2, calibration is not sent before the controller's setup writes.
+pub fn from_packets_requested(p: &Profile, packet: &str, hbpp_version: u64) -> Result<Vec<u8>> {
+    if packet != "Z2" || p.packet_type() != Some(packet) || !matches!(hbpp_version, 0x103 | 0x104) {
+        return Err(Error("unexpected touch packet type or HBPP version"));
+    }
+    let config = p.config()?;
+    let nested = match config.get("Config") {
+        Some(c @ Value::Dict(_)) => c,
+        _ => &config,
+    };
+    if nested.get("Protocol").and_then(Value::as_str) != Some("Z2") {
+        return Err(Error("unexpected touch protocol"));
+    }
+    let hbpp = hbpp_config(nested, false)?;
+    let mut words = hbpp.words.unwrap_or_else(|| le32s(&[0; 11]));
+    let mask = u32::from_le_bytes(words[..4].try_into().unwrap()) | (1 << 11);
+    words[..4].copy_from_slice(&mask.to_le_bytes());
+    words[40..44].copy_from_slice(&(hbpp_version as u32).to_le_bytes());
+    let mut records = vec![(CONFIG, words), (INIT, HBPP_INIT.to_vec())];
+    for packet in p.firmware_list()? {
+        // Validate the declared framing and both checksums; keep Apple's
+        // packets byte-for-byte, including their load addresses.
+        decode_blob(packet, hbpp_version as u32)?;
+        records.push((SEND, packet.to_vec()));
+    }
+    let mut providers = Vec::new();
+    let calibration = list(&config, "Calibration Sequence")?
+        .iter()
+        .map(|item| {
+            calibration_record(
+                field(item, "Provider")?.as_str().unwrap_or(""),
+                field(item, "Address")?,
+                field(item, "Max Size")?,
+                &mut providers,
+            )
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if calibration.is_empty() {
+        return Err(Error("touch calibration sequence is empty"));
+    }
+    let mut requested = false;
+    for item in list(&config, "Boot Sequence")? {
+        if item.get("Action").and_then(Value::as_str) == Some("RequestCalibration")
+            && dict_len(item) == 1
+        {
+            if requested {
+                return Err(Error("duplicate touch calibration request"));
+            }
+            requested = true;
+            records.push((SEND, REQUEST_CALIBRATION.to_vec()));
+            records.extend(calibration.iter().cloned());
+        } else {
+            records.push((SEND, boot_register(item)?));
+        }
+    }
+    if !requested {
+        return Err(Error("touch boot sequence does not request calibration"));
+    }
+    records.push((WAIT, le32s(&[hbpp.wait_ms])));
+    Ok(container(&records))
+}
+
 /// Board values `from_gen1` needs, from Apple's matching kernel personality.
 pub struct Gen1 {
     pub touch_maximum: u64,
@@ -1167,6 +1231,107 @@ fn sum(d: &[u8]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn requested_profile(requests: usize, version: u32) -> Profile {
+        let request = "<dict><key>Action</key><string>RequestCalibration</string></dict>";
+        let write = "<dict><key>Address</key><integer>8192</integer><key>Value</key><integer>1</integer></dict>";
+        let config = format!(
+            "<dict><key>Protocol</key><string>Z2</string>\
+            <key>Calibration Sequence</key><array><dict>\
+            <key>Provider</key><string>multi-touch-calibration</string>\
+            <key>Address</key><integer>4096</integer>\
+            <key>Max Size</key><integer>16</integer></dict></array>\
+            <key>Boot Sequence</key><array>{write}{}{write}</array></dict>",
+            request.repeat(requests)
+        );
+        Profile {
+            profile: Value::Dict(vec![
+                ("Firmware Config".into(), Value::String(config)),
+                (
+                    "PreconstructedBootloadPacketType".into(),
+                    Value::String("Z2".into()),
+                ),
+                (
+                    "Constructed Firmware".into(),
+                    Value::Array(vec![
+                        Value::Data(encode_blob_for(0, b"firmware", version).unwrap()),
+                        Value::Data(encode_blob_for(32, b"moredata", version).unwrap()),
+                    ]),
+                ),
+            ]),
+        }
+    }
+
+    fn read_records(data: &[u8]) -> Vec<(u32, Vec<u8>)> {
+        let mut pos = 8;
+        let mut records = Vec::new();
+        while pos < data.len() {
+            let code = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap());
+            let len = u32::from_le_bytes(data[pos + 4..pos + 8].try_into().unwrap()) as usize;
+            records.push((code, data[pos + 8..pos + 8 + len].to_vec()));
+            pos = (pos + 8 + len).div_ceil(4) * 4;
+        }
+        assert_eq!(pos, data.len());
+        records
+    }
+
+    #[test]
+    fn requested_calibration_follows_request_and_precedes_entry() {
+        for version in [0x103, 0x104] {
+            let p = requested_profile(1, version);
+            let data = from_packets_requested(&p, "Z2", version.into()).unwrap();
+            let records = read_records(&data);
+            assert_eq!(
+                records.iter().map(|r| r.0).collect::<Vec<_>>(),
+                [
+                    CONFIG,
+                    INIT,
+                    SEND,
+                    SEND,
+                    SEND,
+                    SEND,
+                    CALIBRATION,
+                    SEND,
+                    WAIT
+                ]
+            );
+            assert_eq!(&records[0].1[..4], &(1u32 << 11).to_le_bytes());
+            assert_eq!(&records[0].1[40..], &version.to_le_bytes());
+            assert_eq!(records[2].1, p.firmware_list().unwrap()[0]);
+            assert_eq!(records[3].1, p.firmware_list().unwrap()[1]);
+            assert_eq!(records[5].1, REQUEST_CALIBRATION);
+            // A provider reference, never calibration contents.
+            assert_eq!(records[6].1, le32s(&[4096, 16, 0]));
+            // The legacy recipe retains its original command order.
+            let legacy = read_records(&from_packets(&p, "Z2").unwrap());
+            assert_eq!(
+                legacy.iter().map(|r| r.0).collect::<Vec<_>>(),
+                [INIT, SEND, SEND, CALIBRATION, SEND, SEND, SEND, WAIT]
+            );
+        }
+    }
+
+    #[test]
+    fn requested_calibration_refuses_missing_duplicate_and_bad_framing() {
+        for requests in [0, 2] {
+            assert!(
+                from_packets_requested(&requested_profile(requests, 0x103), "Z2", 0x103).is_err()
+            );
+        }
+        let p = requested_profile(1, 0x103);
+        assert!(from_packets_requested(&p, "Z2", 0x104).is_err());
+        assert!(from_packets_requested(&p, "Z2", 0x105).is_err());
+        assert!(from_packets_requested(&p, "HIDSPI", 0x103).is_err());
+        let mut p = p;
+        if let Value::Dict(entries) = &mut p.profile {
+            if let Value::Array(packets) = &mut entries[2].1 {
+                if let Value::Data(packet) = &mut packets[0] {
+                    packet[12] ^= 1;
+                }
+            }
+        }
+        assert!(from_packets_requested(&p, "Z2", 0x103).is_err());
+    }
 
     #[test]
     fn blob_round_trip() {
