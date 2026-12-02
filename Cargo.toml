@@ -12,6 +12,7 @@ members = [
     "crates/runtime",
     "crates/inapp",
     "crates/app",
+    "crates/version",
 ]
 resolver = "2"
 
@@ -29,6 +30,7 @@ orchard-boards = { path = "crates/boards" }
 orchard-device = { path = "crates/device" }
 orchard-build = { path = "crates/build" }
 orchard-remote = { path = "crates/remote" }
+orchard-version = { path = "crates/version" }
 clap = { version = "4", features = ["derive", "env"] }
 nusb = "0.2"
 unicode-width = "0.2"

@@ -10,6 +10,7 @@ name = "orchard"
 path = "src/main.rs"
 
 [dependencies]
+orchard-version.workspace = true
 orchard-boards.workspace = true
 orchard-build.workspace = true
 orchard-cache.workspace = true
