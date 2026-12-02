@@ -17,10 +17,7 @@ pub fn start(name: &str) -> Option<&'static Path> {
 /// The version, and in a published build the commit it was built from, as
 /// the command line's run log says it: which build a log came from.
 fn version() -> String {
-    match option_env!("ORCHARD_BUILD") {
-        Some(commit) => format!("{} ({})", env!("CARGO_PKG_VERSION"), commit.get(..12).unwrap_or(commit)),
-        None => env!("CARGO_PKG_VERSION").to_owned(),
-    }
+    orchard_version::with_commit().to_owned()
 }
 
 /// The log file of this run, once started.

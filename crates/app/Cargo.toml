@@ -19,6 +19,7 @@ name = "orchard-launcher"
 path = "src/bin/orchard-launcher.rs"
 
 [dependencies]
+orchard-version.workspace = true
 orchard-flow = { path = "../flow" }
 orchard-runtime = { path = "../runtime" }
 orchard-boards.workspace = true

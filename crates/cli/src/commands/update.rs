@@ -44,7 +44,7 @@ impl Report for Updated {
     fn human(&self) -> Vec<u8> {
         let short = |commit: &str| commit.get(..12).unwrap_or(commit).to_owned();
         let name = env!("CARGO_BIN_NAME");
-        let have = env!("CARGO_PKG_VERSION");
+        let have = orchard_version::get();
         if let Some(version) = &self.version {
             return match self.changed {
                 true => format!("{name} {version} is installed (was {have})\n"),
@@ -93,13 +93,16 @@ pub fn update(_: &Global, nightly: bool) -> Result<Output> {
         false => Some(String::from_utf8_lossy(&published::fetch(&format!("{builds}/VERSION"), 1 << 10)?).trim().to_owned()),
     };
     if let Some(release) = &version {
-        if at_least(env!("CARGO_PKG_VERSION"), release) {
+        if at_least(orchard_version::get(), release) {
             let to = BUILT_FROM.unwrap_or_default().to_owned();
             return Ok(Updated { path: path.display().to_string(), from: BUILT_FROM, to, changed: false, version }.into());
         }
     }
     let to = String::from_utf8_lossy(&published::fetch(&format!("{builds}/BUILD"), 1 << 10)?).trim().to_owned();
-    if BUILT_FROM == Some(to.as_str()) {
+    // The same build of main stays a nightly. A release is a promoted
+    // nightly: the same commit, with the version written in, so an older
+    // version of it is still replaced.
+    if nightly && BUILT_FROM == Some(to.as_str()) {
         return Ok(Updated { path: path.display().to_string(), from: BUILT_FROM, to, changed: false, version }.into());
     }
     let sums = published::fetch(&format!("{builds}/SHA256SUMS"), 64 << 10)?;
@@ -139,7 +142,7 @@ mod tests {
 
     #[test]
     fn a_release_update_names_versions() {
-        let have = env!("CARGO_PKG_VERSION");
+        let have = orchard_version::get();
         let report = |changed| {
             let updated = Updated { path: "/bin/orchard".into(), from: None, to: "abc".into(), changed, version: Some("9.9.9".into()) };
             String::from_utf8(updated.human()).unwrap()

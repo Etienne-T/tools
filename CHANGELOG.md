@@ -9,6 +9,15 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 ## [Unreleased]
 
+### Installer and launcher
+
+- The nightly carries the graphical installer and the launcher too, and a
+  release is that nightly promoted: the same files, with only the version
+  written in, published minutes after the version change instead of being
+  built again. What was tried as the nightly is what ships. One command
+  installs the nightly command line and graphical installer with Omarchy A
+  (docs/install.md, "A preview of the next release").
+
 ### Command line
 
 - On Windows (WSL), orchard hands the device to WSL by itself in each of
@@ -24,6 +33,9 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
   ("orchard 0.3.14 is installed (was 0.3.11)") instead of a build's commit,
   and gets past a moment's server error from GitHub, which stopped it with
   "http status: 500". `--nightly` still names the build.
+- Firmware recipes can inflate a gzip file (`gunzip@1`), for the iPhone
+  7's camera firmware, which iOS keeps gzipped in the system volume
+  (`adc-hephaestus.bin.gz`).
 - Firmware recipes can take the speaker protection firmware of the iPhone
   XR's audio codec from the IPSW (`cs42l75-clp@1`, from
   `Firmware/N841_CallanFirmware.im4p`): without it the XR's speakers stay

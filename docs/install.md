@@ -90,6 +90,25 @@ orchard --json install NAME --yes --no-ssh \
     --password-file pw --pin-file pin --wait 600
 ```
 
+## A preview of the next release
+
+Every merge to main publishes the `nightly`: the command line, the graphical
+installer and the launcher, everything a release carries. The next release
+is that nightly, promoted: the same files with only the version written in.
+To try it before it is one, this installs the nightly command line and the
+nightly graphical installer, stamped as Omarchy A's, which then installs the
+newest Omarchy A release:
+
+```sh
+curl -fsSL https://github.com/OrchardLinux/omarchy-a/releases/latest/download/install.sh | ORCHARD_TOOLS_SCRIPT=https://github.com/OrchardLinux/tools/releases/download/nightly/install.sh ORCHARD_RELEASE_URL=https://github.com/OrchardLinux/omarchy-a/releases/download/installer-nightly sh
+```
+
+`--cli` after `sh -s --` runs the nightly installer in the terminal instead.
+Omarchy A stamps its `installer-nightly` from tools' nightly within ten
+minutes of it. Orchard, the launcher, is replaced only when the installed
+one is older than the nightly's. `orchard update` (without `--nightly`)
+later returns to the release.
+
 ## Finding the device
 
 - **Nothing is connected**: the run asks for the device and waits.
