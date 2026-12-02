@@ -20,6 +20,12 @@ const APPLE: u16 = 0x05ac;
 const PRODUCTS: [u16; 7] = [0x1227, 0x1281, 0x4141, 0x4142, 0x4144, 0x4145, 0x4146];
 /// Orchard's systems, which have a serial console.
 const WITH_CONSOLE: [u16; 4] = [0x4142, 0x4144, 0x4145, 0x4146];
+/// Orchard's installed systems now present 0x1014, which real Apple hardware
+/// uses too: matched only with an Orchard serial (`BOARD:<profile> ID:<hex>`,
+/// orchard_usb::identity::orchard_serial), with its serial console. Without it
+/// `launch --disk` can't claim the disk interface and the system waits for its
+/// disk.
+const INSTALLED: u16 = 0x1014;
 /// m1n1's proxy, which is a serial port too.
 const M1N1: (u16, u16) = (0x1209, 0x316d);
 const DFU: u16 = 0x1227;
@@ -38,6 +44,12 @@ pub fn rules(group: &str) -> Result<String> {
             lines.push(format!("SUBSYSTEM==\"tty\", ATTRS{{idVendor}}==\"{vendor:04x}\", ATTRS{{idProduct}}==\"{product:04x}\", {access}"));
         }
     }
+    lines.push(format!(
+        "SUBSYSTEM==\"usb\", ATTR{{idVendor}}==\"{APPLE:04x}\", ATTR{{idProduct}}==\"{INSTALLED:04x}\", ATTR{{serial}}==\"*BOARD:*\", {access}"
+    ));
+    lines.push(format!(
+        "SUBSYSTEM==\"tty\", ATTRS{{idVendor}}==\"{APPLE:04x}\", ATTRS{{idProduct}}==\"{INSTALLED:04x}\", ATTRS{{serial}}==\"*BOARD:*\", {access}"
+    ));
     lines.push("# Lets orchard reset the port of a device in DFU that doesn't come back after checkm8.".to_owned());
     lines.push(format!(
         "ACTION==\"add\", SUBSYSTEM==\"usb\", ENV{{DEVTYPE}}==\"usb_device\", ATTR{{idVendor}}==\"{APPLE:04x}\", \
@@ -144,7 +156,12 @@ mod tests {
         assert!(r.contains("chgrp staff /sys%p/port/disable && chmod g+w /sys%p/port/disable"));
         // m1n1's proxy and the systems' consoles are serial ports as well.
         assert!(r.contains("SUBSYSTEM==\"usb\", ATTR{idVendor}==\"1209\", ATTR{idProduct}==\"316d\""));
-        assert_eq!(r.matches("SUBSYSTEM==\"tty\"").count(), 5);
+        assert_eq!(r.matches("SUBSYSTEM==\"tty\"").count(), 6);
+        // An installed system's 0x1014 only with an Orchard serial: real Apple
+        // hardware presents it too.
+        assert!(r.contains("SUBSYSTEM==\"usb\", ATTR{idVendor}==\"05ac\", ATTR{idProduct}==\"1014\", ATTR{serial}==\"*BOARD:*\", MODE=\"0660\""));
+        assert!(r.contains("SUBSYSTEM==\"tty\", ATTRS{idVendor}==\"05ac\", ATTRS{idProduct}==\"1014\", ATTRS{serial}==\"*BOARD:*\", MODE=\"0660\""));
+        assert!(!r.contains("ATTR{idProduct}==\"1014\", MODE"));
         assert!(!r.contains("SUBSYSTEM==\"tty\", ATTRS{idVendor}==\"05ac\", ATTRS{idProduct}==\"1227\""));
         assert!(rules("evil\"; rm").is_err());
         assert!(!cfg!(target_os = "macos") || !needed(), "never needed on macOS");
