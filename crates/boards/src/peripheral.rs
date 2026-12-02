@@ -8,7 +8,7 @@ use orchard_cache::store::sha256;
 use orchard_cache::{Code, Context, Error, Result};
 use orchard_formats::kernelcache::{self, Kernelcache};
 use orchard_formats::z2fw::{self, Bootloader, Gen1, Profile, N1};
-use orchard_formats::{aop, bluetool, im4p, sgx, trx};
+use orchard_formats::{aop, bluetool, cs42l75, im4p, sgx, trx};
 use std::collections::HashMap;
 use std::path::{Component, Path};
 
@@ -36,6 +36,9 @@ enum Step {
         nvram: String,
     },
     Im4pPayload,
+    /// The CS42L75 codec's speaker protection firmware, from the IM4P
+    /// payload of `<board>_CallanFirmware.im4p`.
+    Cs42l75Clp,
     /// SmartIO firmware from the kext with this bundle id.
     Smartio {
         kext: String,
@@ -68,6 +71,9 @@ enum Step {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Touch {
+    RawPacket {
+        key: String,
+    },
     Packet {
         packet: String,
         load_address: u64,
@@ -270,6 +276,7 @@ fn run(
             Step::TrxAddNvram { nvram } => {
                 trx::add_nvram(&data, &inputs.get(nvram, MAX_FILE)?.bytes, PLACEHOLDER_MAC)?
             }
+            Step::Cs42l75Clp => cs42l75::clp_firmware(&data)?,
             Step::Im4pPayload => {
                 let payload = im4p::payload(&data)?;
                 if payload.starts_with(b"bvx") {
@@ -285,6 +292,7 @@ fn run(
 fn touch(data: &[u8], profile: &str, kind: &Touch) -> Result<Vec<u8>> {
     let mtprops = || Profile::from_mtprops(data, profile);
     Ok(match kind {
+        Touch::RawPacket { key } => z2fw::raw_z2_packet(&mtprops()?, key)?,
         Touch::Packet {
             packet,
             load_address,
@@ -392,6 +400,23 @@ fn parse(raw: &catalog::Step, recipe: &Recipe) -> Result<Option<Step>> {
         })
     };
     let (step, expected): (Step, &[&str]) = match raw.name.as_str() {
+        "z2-packet-from-mtprops@1" => {
+            if raw.params.contains_key("key") {
+                (
+                    touch(Touch::RawPacket {
+                        key: string("key")?,
+                    })?,
+                    &["key", "profile"],
+                )
+            } else {
+                (
+                    touch(Touch::RawPacket {
+                        key: "Constructed Firmware".into(),
+                    })?,
+                    &["profile"],
+                )
+            }
+        }
         "z2fw-from-mtprops@1" => (
             touch(Touch::Packet {
                 packet: string("packet")?,
@@ -500,6 +525,7 @@ fn parse(raw: &catalog::Step, recipe: &Recipe) -> Result<Option<Step>> {
             &["build"],
         ),
         "im4p-payload@1" => (Step::Im4pPayload, &[]),
+        "cs42l75-clp@1" => (Step::Cs42l75Clp, &[]),
         "smartio-from-kernelcache@1" => (
             Step::Smartio {
                 kext: kernelcache::SMARTIO_KEXTS[0].to_owned(),
@@ -845,6 +871,15 @@ mod tests {
         assert!(with("hidspi-from-mtfw@1", &[("hbpp_version", 0x103)]).is_err());
         assert!(with("hidspi-from-mtfw@2", &[("hbpp_version", 0x103)]).is_err());
         assert!(with("hidspi-from-mtfw@2", &[("blob_size", 0x3f0)]).is_err());
+    }
+
+    #[test]
+    fn the_codec_clp_step_takes_no_parameters() {
+        let recipe = recipe(&[("callan", b"x")], vec![]);
+        let plain = step("cs42l75-clp@1", Some("callan"), &[]);
+        assert_eq!(parse(&plain, &recipe).unwrap(), Some(Step::Cs42l75Clp));
+        let extra = step("cs42l75-clp@1", Some("callan"), &[("profile", "P,1")]);
+        assert!(parse(&extra, &recipe).is_err());
     }
 
     #[test]

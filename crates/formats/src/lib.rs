@@ -10,6 +10,7 @@ pub mod bluetool;
 pub mod build_manifest;
 pub mod cascadia;
 pub mod cpio;
+pub mod cs42l75;
 pub mod crypto;
 pub mod decmpfs;
 pub mod der;

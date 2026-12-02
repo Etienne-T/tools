@@ -110,6 +110,13 @@ pub fn checkra1n_pin() -> Option<(&'static orchard_flow::assets::Pin, &'static s
     checkra1n_pin(std::env::consts::OS, std::env::consts::ARCH).map(|p| (p, CHECKRA1N_RELEASE))
 }
 
+/// The checkra1n the access route runs on this computer (0.12.4): the one
+/// that starts iOS with its loader and SSH server.
+pub fn checkra1n_jailbreak_pin() -> Option<(&'static orchard_flow::assets::Pin, &'static str)> {
+    use orchard_flow::assets::{checkra1n_jailbreak_pin, CHECKRA1N_JAILBREAK_RELEASE};
+    checkra1n_jailbreak_pin(std::env::consts::OS, std::env::consts::ARCH).map(|p| (p, CHECKRA1N_JAILBREAK_RELEASE))
+}
+
 static BUSY_CPU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// `--busy-cpu` was given.
