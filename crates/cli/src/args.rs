@@ -4,10 +4,7 @@ use orchard_usb::Mode;
 
 /// The version, and in a published build the commit it was built from.
 pub(crate) fn version() -> &'static str {
-    match option_env!("ORCHARD_BUILD") {
-        Some(commit) => format!("{} ({})", env!("CARGO_PKG_VERSION"), commit.get(..12).unwrap_or(commit)).leak(),
-        None => env!("CARGO_PKG_VERSION"),
-    }
+    orchard_version::with_commit()
 }
 
 #[derive(Parser)]

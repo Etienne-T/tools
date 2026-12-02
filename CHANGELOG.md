@@ -9,6 +9,15 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 ## [Unreleased]
 
+### Installer and launcher
+
+- The nightly carries the graphical installer and the launcher too, and a
+  release is that nightly promoted: the same files, with only the version
+  written in, published minutes after the version change instead of being
+  built again. What was tried as the nightly is what ships. One command
+  installs the nightly command line and graphical installer with Omarchy A
+  (docs/install.md, "A preview of the next release").
+
 ### Command line
 
 - On Windows (WSL), orchard hands the device to WSL by itself in each of

@@ -1006,7 +1006,7 @@ pub fn run(app: Kind) {
         }
     }
     if std::env::args().any(|a| a == "--version") {
-        println!("{}", env!("CARGO_PKG_VERSION"));
+        println!("{}", orchard_version::get());
         return;
     }
     let latest = Latest::default();
