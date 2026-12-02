@@ -500,7 +500,9 @@ pub enum Effect {
     RestartIpad,
     Quit,
     /// In recovery mode: set the device to start normally (so a run given up
-    /// starts iPadOS rather than staying in recovery), before the hold.
+    /// starts iPadOS rather than staying in recovery, and so checkra1n on A7,
+    /// which boots the device's own iBoot, reaches Pongo), as soon as the
+    /// device is seen in recovery mode and again before the hold.
     PrepareRecovery(DeviceId),
     /// In recovery mode: restart the device, while the user holds the buttons.
     RestartFromRecovery(DeviceId),
@@ -1285,8 +1287,17 @@ pub fn update_with(app: App, ctx: &Ctx, state: State, event: Event) -> (State, V
     use recovery::Next;
     let (without, run) = state.take_recovery();
     let Some(run) = run else {
-        let (state, effects) = update_plain(app, ctx, without, event);
-        return (settle(state, None), effects);
+        let (state, mut effects) = update_plain(app, ctx, without, event);
+        let state = settle(state, None);
+        // A device newly seen in recovery mode starts normally again from
+        // here on, before anything else: the user may go into DFU mode by
+        // hand without Start, and on A7 checkra1n boots the device's own
+        // iBoot, which with auto-boot off stops in recovery mode instead of
+        // reaching Pongo.
+        if let Some(run) = state.recovery() {
+            effects.push(Effect::PrepareRecovery(run.device.id.clone()));
+        }
+        return (state, effects);
     };
     let usb = matches!(event, Event::Attached { .. } | Event::Detached { .. });
     match recovery::next(run.phase.clone(), &run.device, &event) {

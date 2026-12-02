@@ -1,6 +1,7 @@
 //! The two things the installer asks of a device in recovery mode during the
-//! guided run into DFU mode (orchard_flow::recovery): to start normally if
-//! the run is given up, and to restart while the user holds the buttons.
+//! guided run into DFU mode (orchard_flow::recovery): to start normally
+//! (auto-boot, set as soon as the device is seen in recovery mode and again
+//! at Start), and to restart while the user holds the buttons.
 //! The same commands the recovery-dfu session used with irecovery.
 //! `orchard recovery auto-boot` sets auto-boot with the same code
 //! ([`set_auto_boot`]).
