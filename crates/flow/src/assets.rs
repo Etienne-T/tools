@@ -211,6 +211,9 @@ pub struct Pin {
     /// SHA-256 of the executable itself, checked after unpacking, where it
     /// has been recorded from the release file. The package hash always is.
     pub executable_sha256: Option<&'static str>,
+    /// Files the executable loads from its own folder, taken out of the
+    /// package from beside `member` and put next to it.
+    pub beside: &'static [&'static str],
 }
 
 pub const PALERA1N_RELEASE: &str = "https://github.com/palera1n/palera1n/releases/download/v3.0.0-beta.4";
@@ -228,6 +231,7 @@ pub const PALERA1N_PINS: &[Pin] = &[
         package: Package::Dmg,
         member: Some("palera1n.app/Contents/MacOS/palera1n"),
         executable_sha256: Some("b7e5d082e7bd5dbd03d47bc4ad7b1438a98d4cf4185c7f9599fa10df06f7020e"),
+        beside: &[],
     },
     Pin {
         os: "macos",
@@ -238,6 +242,7 @@ pub const PALERA1N_PINS: &[Pin] = &[
         package: Package::Dmg,
         member: Some("palera1n.app/Contents/MacOS/palera1n"),
         executable_sha256: Some("b7e5d082e7bd5dbd03d47bc4ad7b1438a98d4cf4185c7f9599fa10df06f7020e"),
+        beside: &[],
     },
     Pin {
         os: "linux",
@@ -248,6 +253,7 @@ pub const PALERA1N_PINS: &[Pin] = &[
         package: Package::TarGz,
         member: Some("bin/palera1n"),
         executable_sha256: Some("edf1f4a98865c4326d71b3ed975cd050076082c0da4787bce4ea535c7c8d9b2b"),
+        beside: &[],
     },
     Pin {
         os: "linux",
@@ -258,6 +264,7 @@ pub const PALERA1N_PINS: &[Pin] = &[
         package: Package::TarGz,
         member: Some("bin/palera1n"),
         executable_sha256: Some("6aac0aee825cea96656d8d873944065a7b6ab89b5fa97582b8d0d5c23a14f1b9"),
+        beside: &[],
     },
 ];
 
@@ -277,6 +284,7 @@ pub const PALERA1N_2_PINS: &[Pin] = &[
         package: Package::Bare,
         member: None,
         executable_sha256: None,
+        beside: &[],
     },
     Pin {
         os: "macos",
@@ -287,6 +295,7 @@ pub const PALERA1N_2_PINS: &[Pin] = &[
         package: Package::Bare,
         member: None,
         executable_sha256: None,
+        beside: &[],
     },
     Pin {
         os: "linux",
@@ -297,6 +306,7 @@ pub const PALERA1N_2_PINS: &[Pin] = &[
         package: Package::Bare,
         member: None,
         executable_sha256: None,
+        beside: &[],
     },
     Pin {
         os: "linux",
@@ -307,6 +317,7 @@ pub const PALERA1N_2_PINS: &[Pin] = &[
         package: Package::Bare,
         member: None,
         executable_sha256: None,
+        beside: &[],
     },
 ];
 
@@ -315,7 +326,8 @@ pub const CHECKRA1N_RELEASE: &str = "https://assets.checkra.in/downloads/preview
 /// checkra1n 0.1337.3, the unpatched official build (palera1n embeds the
 /// same version with patches of its own): bare executables, with the sizes
 /// and SHA-256 orchard's Python CLI pins. Run for the exploit and Pongo
-/// only when asked for (ORCHARD_CHECKRA1N=1).
+/// only when asked for (ORCHARD_CHECKRA1N=1). It boots no jailbreak: the
+/// checkra1n access route runs [`CHECKRA1N_JAILBREAK_PINS`].
 pub const CHECKRA1N_PINS: &[Pin] = &[
     Pin {
         os: "macos",
@@ -326,6 +338,7 @@ pub const CHECKRA1N_PINS: &[Pin] = &[
         package: Package::Bare,
         member: None,
         executable_sha256: None,
+        beside: &[],
     },
     Pin {
         os: "macos",
@@ -336,6 +349,7 @@ pub const CHECKRA1N_PINS: &[Pin] = &[
         package: Package::Bare,
         member: None,
         executable_sha256: None,
+        beside: &[],
     },
     Pin {
         os: "linux",
@@ -346,6 +360,7 @@ pub const CHECKRA1N_PINS: &[Pin] = &[
         package: Package::Bare,
         member: None,
         executable_sha256: None,
+        beside: &[],
     },
     Pin {
         os: "linux",
@@ -356,12 +371,76 @@ pub const CHECKRA1N_PINS: &[Pin] = &[
         package: Package::Bare,
         member: None,
         executable_sha256: None,
+        beside: &[],
     },
 ];
 
 /// The checkra1n pin for a host.
 pub fn checkra1n_pin(os: &str, arch: &str) -> Option<&'static Pin> {
     CHECKRA1N_PINS.iter().find(|p| p.os == os && p.arch == arch)
+}
+
+/// Where checkra1n 0.12.4's files are: each URL carries the file's SHA-256.
+pub const CHECKRA1N_JAILBREAK_RELEASE: &str = "https://assets.checkra.in/downloads";
+
+/// checkra1n 0.12.4 beta, its last full release (iOS 12.0 to 14.8.1), for
+/// the checkra1n access route, as resize-apfs's scripts/tools.py pins it.
+/// It carries what that route needs in iOS: a ramdisk and an overlay with
+/// checkra1n's loader and its SSH server (dropbear, port 44). 0.1337.3 (above)
+/// has neither: it patches the kernel and boots iOS as it is, so iOS comes up
+/// without the loader and port 44 refused. The macOS build is an Intel app
+/// (Rosetta on Apple silicon) that loads libfatman.dylib from beside it.
+/// Its own notes: A7 devices do not work with its Linux build.
+pub const CHECKRA1N_JAILBREAK_PINS: &[Pin] = &[
+    Pin {
+        os: "macos",
+        arch: "aarch64",
+        asset: "macos/754bb6ec4747b2e700f01307315da8c9c32c8b5816d0fe1e91d1bdfc298fe07b/checkra1n%20beta%200.12.4.dmg",
+        size: 7_408_832,
+        sha256: "754bb6ec4747b2e700f01307315da8c9c32c8b5816d0fe1e91d1bdfc298fe07b",
+        package: Package::Dmg,
+        member: Some("checkra1n.app/Contents/MacOS/checkra1n"),
+        executable_sha256: Some("97aa3bdf24d54d071422e10b070502a2a36fc5b519cb5e728c512c1f2fda53b8"),
+        beside: &["libfatman.dylib"],
+    },
+    Pin {
+        os: "macos",
+        arch: "x86_64",
+        asset: "macos/754bb6ec4747b2e700f01307315da8c9c32c8b5816d0fe1e91d1bdfc298fe07b/checkra1n%20beta%200.12.4.dmg",
+        size: 7_408_832,
+        sha256: "754bb6ec4747b2e700f01307315da8c9c32c8b5816d0fe1e91d1bdfc298fe07b",
+        package: Package::Dmg,
+        member: Some("checkra1n.app/Contents/MacOS/checkra1n"),
+        executable_sha256: Some("97aa3bdf24d54d071422e10b070502a2a36fc5b519cb5e728c512c1f2fda53b8"),
+        beside: &["libfatman.dylib"],
+    },
+    Pin {
+        os: "linux",
+        arch: "aarch64",
+        asset: "linux/cli/arm64/43019a573ab1c866fe88edb1f2dd5bb38b0caf135533ee0d6e3ed720256b89d0/checkra1n",
+        size: 10_659_208,
+        sha256: "43019a573ab1c866fe88edb1f2dd5bb38b0caf135533ee0d6e3ed720256b89d0",
+        package: Package::Bare,
+        member: None,
+        executable_sha256: None,
+        beside: &[],
+    },
+    Pin {
+        os: "linux",
+        arch: "x86_64",
+        asset: "linux/cli/x86_64/dac9968939ea6e6bfbdedeb41d7e2579c4711dc2c5083f91dced66ca397dc51d/checkra1n",
+        size: 10_360_264,
+        sha256: "dac9968939ea6e6bfbdedeb41d7e2579c4711dc2c5083f91dced66ca397dc51d",
+        package: Package::Bare,
+        member: None,
+        executable_sha256: None,
+        beside: &[],
+    },
+];
+
+/// The checkra1n 0.12.4 pin for a host.
+pub fn checkra1n_jailbreak_pin(os: &str, arch: &str) -> Option<&'static Pin> {
+    CHECKRA1N_JAILBREAK_PINS.iter().find(|p| p.os == os && p.arch == arch)
 }
 
 /// The v2.4 pin for a host.

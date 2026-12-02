@@ -152,7 +152,7 @@ pub fn run(global: &Global, args: &Args) -> Result<Output> {
             eprintln!("Resize APFS stays on the device.");
         }
     };
-    orchard_runtime::access_checkra1n::run(&executor, older, &say, &mut done)?;
+    orchard_runtime::access_checkra1n::run(&executor, &chip.soc, older, &say, &mut done)?;
     drop(session);
     Ok(Started { board: board.name, route: route.to_owned(), version: app.version, seconds: started.elapsed().as_secs_f64(), removed: true }.into())
 }

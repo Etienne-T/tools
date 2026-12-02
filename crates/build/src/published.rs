@@ -96,6 +96,21 @@ pub fn keys_document(build: &Build, platforms: &[String]) -> Result<Value> {
 
 /// A small published file, whole.
 pub fn fetch(url: &str, limit: u64) -> Result<Vec<u8>> {
+    // GitHub sometimes answers a single file with a server error for a
+    // while; a few tries a moment apart get past it.
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        match fetch_once(url, limit) {
+            Err(error) if tries < 4 && error.code == Code::Network => {
+                std::thread::sleep(Duration::from_secs(2 * tries));
+            }
+            result => return result,
+        }
+    }
+}
+
+fn fetch_once(url: &str, limit: u64) -> Result<Vec<u8>> {
     let mut remote = Http::probe(url, Duration::from_secs(30))?;
     let size = remote.size();
     if size > limit {

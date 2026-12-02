@@ -40,7 +40,7 @@ impl<S: Source> DiskImage<S> {
         let xml = source.read_at(trailer.metadata_offset, trailer.metadata_len as usize)?;
         let map = udif::map(&xml, &trailer)?;
         if map.chunks.iter().any(|c| {
-            matches!(c.kind, Kind::Zlib | Kind::Lzfse)
+            matches!(c.kind, Kind::Zlib | Kind::Lzfse | Kind::Bzip2)
                 && (c.len > MAX_CHUNK || c.disk_len() > MAX_CHUNK)
         }) {
             return Err(Error::new(
@@ -50,8 +50,8 @@ impl<S: Source> DiskImage<S> {
         }
         Ok(DiskImage {
             source,
+            size: map.disk_size,
             map,
-            size: trailer.disk_size,
             cache: HashMap::new(),
             cached: 0,
         })
@@ -104,7 +104,7 @@ impl<S: Source> Source for DiskImage<S> {
             match chunk.kind {
                 Kind::Zero => out.resize(out.len() + count, 0),
                 Kind::Raw => out.extend(self.source.read_at(chunk.offset + within, count)?),
-                Kind::Zlib | Kind::Lzfse => {
+                Kind::Zlib | Kind::Lzfse | Kind::Bzip2 => {
                     let within = within as usize;
                     out.extend_from_slice(&self.decoded(index)?[within..within + count]);
                 }
