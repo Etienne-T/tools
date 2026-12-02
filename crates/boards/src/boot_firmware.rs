@@ -400,22 +400,29 @@ impl Plan {
         Ok(Inputs::new(store, board, &self.recipe).get(name, MAX_IMAGE)?.bytes)
     }
 
-    /// The Apple device tree for an iBEC that takes plaintext IMG3 files.
-    pub fn plain_img3_devicetree(&self, board: &Board, store: &Store, keys: Option<&std::path::Path>) -> Result<Vec<u8>> {
+    /// Apple's device tree for a 32-bit iBEC, as plaintext IMG3 where its
+    /// key is known (the key file, else the board data's public keys): an
+    /// iBEC started from kDFU takes nothing encrypted, since iOS has turned
+    /// the device's key off (Project Cascadia sent it decrypted from pwned
+    /// DFU too, `devices/a5/docs/research/boot-strategy.md`). Without a key
+    /// it comes as the firmware has it, encrypted, with `false`: only an
+    /// iBEC that a boot ROM entered by checkm8 still decrypts it.
+    pub fn img3_devicetree(&self, board: &Board, store: &Store, keys: Option<&std::path::Path>) -> Result<(Vec<u8>, bool)> {
         let bytes = self.input(board, store, "DeviceTree")?;
         let image = img3::Image::parse(&bytes).context("DeviceTree")?;
         if !image.encrypted {
-            return Ok(bytes);
+            return Ok((bytes, true));
         }
         let member = member(&self.recipe, "DeviceTree")?;
         let key = match Keys::new(keys, store.dir()).lookup(&self.recipe.ipsw.sha256, member, "img3")? {
             Some(key) => key,
-            None => self.public_keys.get(member)
-                .ok_or_else(|| Error::new(Code::NotFound, "no firmware key for DeviceTree"))?
-                .decode("img3")?,
+            None => match self.public_keys.get(member) {
+                Some(public) => public.decode("img3")?,
+                None => return Ok((bytes, false)),
+            },
         };
         let tree = image.decode(Some(&key)).context("DeviceTree")?;
-        image.plain(&tree).context("DeviceTree")
+        Ok((image.plain(&tree).context("DeviceTree")?, true))
     }
 
     pub fn chain(&self) -> &str {
@@ -1318,6 +1325,47 @@ mod tests {
         assert_eq!(&orchard_formats::im4p::kind(fields[1].encoded).unwrap(), b"siof");
         // Built once, then from the cache.
         assert_eq!(plan.images(&board, &store, &boot).unwrap(), files);
+    }
+
+    /// Apple's device tree for a 32-bit iBEC: decrypted with the board
+    /// data's key where it has one, else as the firmware has it, marked so.
+    #[test]
+    fn the_img3_device_tree_is_decrypted_where_its_key_is_known() {
+        let (dir, catalog, board) = catalog(r#"["iBSS","iBEC"]"#, "img3");
+        let store = Store::open(Some(&dir.path().join("cache"))).unwrap();
+        let mut plan = Plan::new(&catalog, &board, Some("iboot-autogo")).unwrap();
+        let key = Key { iv: [9; 16], key: vec![7; 32] };
+        let mut payload = vec![b'a'; 16];
+        key.encrypt(&mut payload).unwrap();
+        let mut body = b"GABK".to_vec();
+        body.extend(68u32.to_le_bytes());
+        body.extend(56u32.to_le_bytes());
+        body.extend(1u32.to_le_bytes());
+        body.extend(256u32.to_le_bytes());
+        body.extend([2; 48]);
+        body.extend(b"ATAD");
+        body.extend(28u32.to_le_bytes());
+        body.extend(16u32.to_le_bytes());
+        body.extend(payload);
+        let mut tree = b"3gmI".to_vec();
+        tree.extend((20 + body.len() as u32).to_le_bytes());
+        tree.extend((body.len() as u32).to_le_bytes());
+        tree.extend([0; 4]);
+        tree.extend(b"ertd");
+        tree.extend(body);
+        let hash = store::sha256(&tree);
+        plan.recipe.inputs.get_mut("DeviceTree").unwrap().sha256 = Some(hash.clone());
+        store.put(&CacheKey::Sha256(hash), &tree).unwrap();
+
+        assert_eq!(plan.img3_devicetree(&board, &store, None).unwrap(), (tree.clone(), false));
+        let encode = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let public = crate::catalog::PublicKey { kind: "img3".into(), key: encode(&key.key), iv: encode(&key.iv), source: "generated test".into() };
+        plan.public_keys.insert("Firmware/DeviceTree".into(), public);
+        let (plain, decrypted) = plan.img3_devicetree(&board, &store, None).unwrap();
+        assert!(decrypted);
+        let image = img3::Image::parse(&plain).unwrap();
+        assert!(!image.encrypted);
+        assert_eq!(image.decode(None).unwrap(), vec![b'a'; 16]);
     }
 
     #[test]
