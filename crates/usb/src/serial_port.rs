@@ -23,25 +23,36 @@ pub(crate) type Function = [u8; 2];
 #[cfg(unix)]
 pub(crate) fn open(device: &Device, function: Function) -> Result<Tty, Fault> {
     let mut path = None;
-    for attempt in 0..50 {
+    for attempt in 0..PORT_ATTEMPTS {
         path = find(&device.location, Some(function))?;
-        if path.is_some() {
+        if path.is_some() || attempt + 1 == PORT_ATTEMPTS {
             break;
         }
-        // A gentle ramp: the port usually appears within the first 100 ms.
-        std::thread::sleep(Duration::from_millis(20 + 10 * attempt.min(8)));
+        std::thread::sleep(port_delay(attempt));
     }
     let path = path.ok_or_else(|| {
+        let waited: Duration = (0..PORT_ATTEMPTS - 1).map(port_delay).sum();
         Fault::new(
             Kind::Disconnected,
             format!(
-                "no serial port for the device at {} after {} ms",
+                "no serial port for the device at {} after {:.1} s",
                 device.location,
-                50 * 100
+                waited.as_secs_f64()
             ),
         )
     })?;
     crate::error::denied_a_while(|| Tty::open(&path))
+}
+
+/// How often `open` looks for the port.
+#[cfg(unix)]
+const PORT_ATTEMPTS: u64 = 50;
+
+/// The pause after look `attempt` (from 0): a gentle ramp from 20 ms to
+/// 100 ms, since the port usually appears within the first 100 ms.
+#[cfg(unix)]
+fn port_delay(attempt: u64) -> Duration {
+    Duration::from_millis(20 + 10 * attempt.min(8))
 }
 
 #[cfg(not(unix))]
@@ -480,6 +491,13 @@ impl Serial for Tty {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn port_wait_is_a_few_seconds() {
+        let waited: Duration = (0..PORT_ATTEMPTS - 1).map(port_delay).sum();
+        assert_eq!(waited, Duration::from_millis(4540));
+    }
 
     #[test]
     fn sysfs_names() {
