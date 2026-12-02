@@ -2,7 +2,8 @@
 # Install orchard, the Orchard command line, or replace it with its latest
 # release:
 #   curl -fsSL https://github.com/OrchardLinux/tools/releases/latest/download/install.sh | sh
-# It goes into ~/.local/bin (ORCHARD_BIN names another directory); then, on
+# It goes into ~/.local/bin (ORCHARD_BIN names another directory), which new
+# terminals then find on PATH (one line in the shell's startup file); then, on
 # Linux, `orchard setup --ask` offers what this computer lacks for installing
 # (usbmuxd; in WSL usbipd-win), asking first. `orchard update` replaces it later.
 #   sh -s -- --nightly   the newest build of main instead of the release
@@ -52,6 +53,49 @@ at_least() {
         exit 0 }'
 }
 
+# Puts $bin on PATH for the login shell's new terminals, once: a line in its
+# startup files under the home directory, marked so a rerun finds it. The
+# line itself checks PATH first, so a file read twice adds nothing twice.
+# Prints the command for this terminal; fails if no file could be written.
+MARK="# orchard: its directory on PATH (added by orchard's install.sh)"
+on_path() {
+    case "$bin" in
+        "$HOME"/*) dir="\$HOME/${bin#"$HOME"/}" ;;
+        *) dir=$bin ;;
+    esac
+    shell=$(basename -- "${SHELL:-sh}")
+    case "$shell" in
+        fish)
+            conf=${XDG_CONFIG_HOME:-$HOME/.config}
+            case "$conf" in "$HOME"/*) ;; *) conf=$HOME/.config ;; esac
+            file=$conf/fish/conf.d/orchard.fish
+            if ! grep -qsF "$MARK" "$file"; then
+                mkdir -p "$(dirname -- "$file")" || return 1
+                printf '%s\ncontains -- "%s" $PATH; or set -gx PATH "%s" $PATH\n' "$MARK" "$dir" "$dir" > "$file" || return 1
+            fi
+            say "set -gx PATH \"$dir\" \$PATH"
+            return 0 ;;
+        zsh)
+            zdot=${ZDOTDIR:-$HOME}
+            case "$zdot" in "$HOME"|"$HOME"/*) ;; *) zdot=$HOME ;; esac
+            files="$zdot/.zshrc" ;;
+        bash)
+            # Terminals on Linux start bash without a login (~/.bashrc); macOS
+            # and SSH log in, reading the first of these three.
+            login=$HOME/.profile
+            for f in "$HOME/.bash_profile" "$HOME/.bash_login"; do
+                [ ! -f "$f" ] || { login=$f; break; }
+            done
+            files="$HOME/.bashrc $login" ;;
+        *) files="$HOME/.profile" ;;
+    esac
+    for file in $files; do
+        grep -qsF "$MARK" "$file" && continue
+        printf '\n%s\ncase ":$PATH:" in *":%s:"*) ;; *) export PATH="%s:$PATH" ;; esac\n' "$MARK" "$dir" "$dir" >> "$file" || return 1
+    done
+    say "export PATH=\"$dir:\$PATH\""
+}
+
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 # An installed orchard as new as the release, or newer (a nightly), stays;
@@ -80,7 +124,12 @@ case ":$PATH:" in
         # Another program of the name earlier on PATH would be run instead.
         found=$(command -v "$NAME" 2>/dev/null || true)
         [ -z "$found" ] || [ "$found" = "$bin/$NAME" ] || say "Your shell finds $found first: remove it, or put $bin before it on PATH." ;;
-    *) say "$bin is not on your PATH: add it, or run $bin/$NAME." ;;
+    *)
+        if now=$(on_path 2>/dev/null); then
+            say "New terminals find $NAME; in this one, run: $now"
+        else
+            say "$bin is not on your PATH: add it, or run $bin/$NAME."
+        fi ;;
 esac
 # The launcher this replaces kept its downloaded nightlies, which nothing reads now.
 old=${XDG_CACHE_HOME:-$HOME/.cache}/orchard/tooling
