@@ -23,6 +23,7 @@ pub mod install;
 pub mod m1n1;
 pub mod pongo;
 pub mod recovery;
+pub mod wsl;
 
 pub use discovery::{list, unavailable, Device, Discovery, Host};
 pub use error::{Error, Kind};

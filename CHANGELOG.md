@@ -11,6 +11,15 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 ### Command line
 
+- On Windows (WSL), orchard hands the device to WSL by itself in each of
+  its modes: the first time a command, the installer or the launcher looks
+  for a device, it shares every USB identity of the device with WSL through
+  usbipd-win after one Windows administrator prompt, and keeps it attached
+  while it restarts into recovery, DFU, Pongo, m1n1 and Linux. Before, a
+  flow waited forever as soon as the device changed modes. Without
+  usbipd-win orchard offers to install it; `orchard setup usbipd` does it
+  all explicitly and `orchard doctor` reports it.
+
 - `orchard update` says which release it installed and which it replaced
   ("orchard 0.3.14 is installed (was 0.3.11)") instead of a build's commit,
   and gets past a moment's server error from GitHub, which stopped it with
