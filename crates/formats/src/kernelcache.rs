@@ -194,6 +194,13 @@ pub fn agx_g9p<'a>(kc: &Kernelcache<'a>) -> Result<&'a [u8]> {
     agx_g9p_image(kc.read(section.addr, section.size)?)
 }
 
+/// A10X uses the G9P image layout in its own RTBuddy bundle.
+pub fn agx_g9g<'a>(kc: &Kernelcache<'a>) -> Result<&'a [u8]> {
+    let sections = kc.kext("com.apple.AGXFirmwareKextG9GRTBuddy")?;
+    let section = kc.section("__TEXT", "__const", &sections)?;
+    agx_g9p_image(kc.read(section.addr, section.size)?)
+}
+
 fn agx_g9p_image(constant: &[u8]) -> Result<&[u8]> {
     let start = constant
         .iter()
