@@ -81,6 +81,28 @@ fn gpu_firmware_matches_python() {
     for path in paths.split(':').filter(|p| !p.is_empty()) {
         let kernel = std::fs::read(path).unwrap();
         let digest = sha256(&kernel);
+        // iPad 6 (J71b) and the A10X iPad Pros on 21H461.
+        match digest.as_str() {
+            "5c0822a78a10191b56edd468f100b331b0e86bcafa3fdcc5d974dadc427dbec9" => {
+                let kc = Kernelcache::new(&kernel).unwrap();
+                assert_eq!(
+                    sha256(kernelcache::agx_g9p(&kc).unwrap()),
+                    "104479454ada7f040e3c503d7ccc64a20ea46a60f2bbf906d3d5a3c6f6523c59",
+                    "{path}"
+                );
+                continue;
+            }
+            "f18b4df865405f2a287b84977d7aca745e056d656d9fc9df1662970ce2969de7" => {
+                let kc = Kernelcache::new(&kernel).unwrap();
+                assert_eq!(
+                    sha256(kernelcache::agx_g9g(&kc).unwrap()),
+                    "f9c8b823cb1c6f04c2470df3e10f162229ceba47ed7d4feb3fab755519119e33",
+                    "{path}"
+                );
+                continue;
+            }
+            _ => {}
+        }
         let known = KNOWN
             .iter()
             .find(|k| k.kernel == digest)

@@ -4,10 +4,7 @@ use orchard_usb::Mode;
 
 /// The version, and in a published build the commit it was built from.
 pub(crate) fn version() -> &'static str {
-    match option_env!("ORCHARD_BUILD") {
-        Some(commit) => format!("{} ({})", env!("CARGO_PKG_VERSION"), commit.get(..12).unwrap_or(commit)).leak(),
-        None => env!("CARGO_PKG_VERSION"),
-    }
+    orchard_version::with_commit()
 }
 
 #[derive(Parser)]
@@ -367,6 +364,20 @@ pub enum RecoveryCommand {
         /// Variable name
         name: String,
     },
+    /// Set auto-boot and save it; `on` also restarts the device into iOS
+    AutoBoot {
+        /// on: start the system by itself; off: stay in recovery mode
+        state: OnOff,
+        /// With `on`: don't restart the device
+        #[arg(long)]
+        no_reboot: bool,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum OnOff {
+    On,
+    Off,
 }
 
 #[derive(Subcommand)]
