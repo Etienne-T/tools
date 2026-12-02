@@ -9,7 +9,65 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 ## [Unreleased]
 
+
+### Installer and launcher
+
+- Choosing Dopamine in the Options after a start with palera1n didn't work
+  now switches to Dopamine: the installer finds the device again as it is,
+  and Continue installs the helper app. Before, it kept sending the device
+  back into DFU mode for palera1n.
+
+- Installing the helper app with an Apple ID (xtool, on Linux and on a Mac
+  without Xcode) shows what xtool says, line by line, in the installer's
+  Details and the run log, like palera1n's output, and gets through
+  xtool's questions without a terminal: when a free Apple ID already has
+  its maximum of development certificates, the old one is replaced (this
+  failed with "Cancelled." before), and an Apple ID in several teams
+  signs in with the first. It no longer waits forever: xtool is stopped
+  after 10 minutes, and a question it has never been seen to ask ends the
+  step at once, with that question as the error. The Apple ID, password and two-factor code
+  never appear in Details or the run log. Xcode's install on a Mac shows
+  its lines the same way, and checkra1n's output, a failed USB permission
+  setup on Linux and failed usbipd steps on Windows now reach the run log.
+
+- The nightly carries the graphical installer and the launcher too, and a
+  release is that nightly promoted: the same files, with only the version
+  written in, published minutes after the version change instead of being
+  built again. What was tried as the nightly is what ships. One command
+  installs the nightly command line and graphical installer with Omarchy A
+  (docs/install.md, "A preview of the next release").
+- The installer's last screen says in one plain sentence how to get back to
+  the system later, with the new Orchard app, instead of an extra line saying
+  where Orchard is.
+- The installer shows the device's own short name to sign in with
+  (`ssh ipad`), and on a Mac a yellow hint to allow the accessory, now also
+  on the end screen, where the started system asks for it again.
+- When checkra1n's start fails on Linux for an A7 device, the installer and
+  `orchard resize --checkra1n` say under the error that checkra1n's Linux
+  build doesn't support A7 devices officially and that this step can be run
+  from a Mac while the rest of the install works from Linux.
+
 ### Command line
+
+- After a first install, new terminals find `orchard`. Where `~/.local/bin`
+  wasn't on PATH yet (Linux Mint and other distributions add it only if it
+  existed at login), install.sh adds it once to the shell's startup file
+  (bash, zsh or fish, in the home directory) and prints the one command that
+  makes `orchard` work in the current terminal too. Before, every new
+  terminal said "orchard: command not found" until the next login.
+
+- A device stuck in recovery mode starts iOS again with one command:
+  `orchard recovery auto-boot on` switches auto-boot on, saves it and
+  restarts the device (`--no-reboot` leaves it in recovery mode;
+  `orchard recovery auto-boot off` switches it off). Where iBoot refuses to
+  save settings, as on iOS 18, it says the setting holds until the next
+  restart only and restarts the device anyway. The installer's guided run
+  into DFU mode no longer stops on that refusal either ("the device
+  rejected the request").
+
+- Boot and firmware data can take an archive member from another pinned
+  restore image, as the A12's GPU firmware from iOS 17.1.1 for an iBoot from
+  18.7.10 needs.
 
 - On Windows (WSL), orchard hands the device to WSL by itself in each of
   its modes: the first time a command, the installer or the launcher looks
@@ -24,6 +82,9 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
   ("orchard 0.3.14 is installed (was 0.3.11)") instead of a build's commit,
   and gets past a moment's server error from GitHub, which stopped it with
   "http status: 500". `--nightly` still names the build.
+- Firmware recipes can inflate a gzip file (`gunzip@1`), for the iPhone
+  7's camera firmware, which iOS keeps gzipped in the system volume
+  (`adc-hephaestus.bin.gz`).
 - Firmware recipes can take the speaker protection firmware of the iPhone
   XR's audio codec from the IPSW (`cs42l75-clp@1`, from
   `Firmware/N841_CallanFirmware.im4p`): without it the XR's speakers stay
@@ -37,19 +98,10 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
   tree now goes decrypted where its key is known, which an iBEC started from
   kDFU needs; a DFU mode that turns out to be the untouched boot ROM is said
   so instead of a timeout.
-
-### Installer and launcher
-
-- The installer's last screen says in one plain sentence how to get back to
-  the system later, with the new Orchard app, instead of an extra line saying
-  where Orchard is.
-- The installer shows the device's own short name to sign in with
-  (`ssh ipad`), and on a Mac a yellow hint to allow the accessory, now also
-  on the end screen, where the started system asks for it again.
-- When checkra1n's start fails on Linux for an A7 device, the installer and
-  `orchard resize --checkra1n` say under the error that checkra1n's Linux
-  build doesn't support A7 devices officially and that this step can be run
-  from a Mac while the rest of the install works from Linux.
+- Firmware recipes can take the A10 video encoder's firmware from the
+  AppleAVE2 kext in a kernelcache (`ave2-firmware-from-kernelcache@1`),
+  for hardware H.264 and HEVC encoding on the iPhone 7 and 7 Plus and the
+  iPads 6 and 7.
 
 ## [0.3.14] - 2026-12-02
 
@@ -61,6 +113,11 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
   for this, as `orchard resize --checkra1n` does too; the 0.1337.3 used so
   far booted iOS without them. On an Apple silicon Mac this checkra1n needs
   Rosetta, and the run says so when it is missing.
+- The start of a device in m1n1 mode no longer fails with "no serial port
+  for the device" on macOS when the host has not published the port yet
+  (seen as `ChainFailed("opening the m1n1 proxy: …")` a fraction of a
+  second after the device re-enumerates): the port is looked for again
+  for a few seconds before the run gives up.
 
 ## [0.3.13] - 2026-12-02
 

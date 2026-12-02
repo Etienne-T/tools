@@ -171,13 +171,19 @@ fn labelled(name: &str, release: &str) -> String {
 
 /// Copies a tool's output into the run log while the tool runs, line by
 /// line as it appears in the tool's own log file.
-struct Follow {
+pub(crate) struct Follow {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     thread: std::thread::JoinHandle<()>,
 }
 
 impl Follow {
-    fn start(log: std::path::PathBuf, label: String) -> Follow {
+    pub(crate) fn start(log: std::path::PathBuf, label: String) -> Follow {
+        Follow::start_with(log, label, strip_ansi)
+    }
+
+    /// With `clean` making each piece readable (and leaving out what the
+    /// run log must not hold) before it is written.
+    pub(crate) fn start_with(log: std::path::PathBuf, label: String, clean: fn(&str) -> String) -> Follow {
         use std::sync::atomic::Ordering;
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = stop.clone();
@@ -194,7 +200,7 @@ impl Follow {
                     false => bytes.iter().rposition(|b| *b == b'\n' || *b == b'\r').map_or(copied, |i| i + 1),
                 };
                 if upto > copied {
-                    orchard_cache::runlog::line(&label, &strip_ansi(&String::from_utf8_lossy(&bytes[copied..upto])));
+                    orchard_cache::runlog::line(&label, &clean(&String::from_utf8_lossy(&bytes[copied..upto])));
                     copied = upto;
                 }
                 if last {
@@ -206,9 +212,222 @@ impl Follow {
         Follow { stop, thread }
     }
 
-    fn finish(self) {
+    pub(crate) fn finish(self) {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         let _ = self.thread.join();
+    }
+}
+
+/// How a followed tool ended.
+#[derive(Debug)]
+pub(crate) enum Ended {
+    Exited(std::process::ExitStatus),
+    /// Its time limit was up, and it was stopped.
+    TimedOut,
+    /// It waited for an answer to this question, and was stopped.
+    Asked(String),
+}
+
+/// What a followed tool came to: how it ended, and all it said.
+pub(crate) struct Followed {
+    pub(crate) ended: Ended,
+    pub(crate) lines: Vec<String>,
+}
+
+impl Followed {
+    /// Its last `n` lines, one per line.
+    pub(crate) fn last(&self, n: usize) -> String {
+        self.lines[self.lines.len().saturating_sub(n)..].join("\n")
+    }
+}
+
+/// How a tool is followed.
+pub(crate) struct Watch<'a> {
+    /// Its name in the run log.
+    pub(crate) label: &'a str,
+    /// It is stopped once this is up.
+    pub(crate) limit: Duration,
+    /// How long a question (a last line ending in ":" or "?") may wait
+    /// unanswered before the tool is stopped; None: no question is looked for.
+    pub(crate) question: Option<Duration>,
+    /// Makes its output readable, and leaves out what must not be shown.
+    pub(crate) clean: fn(&str) -> String,
+    /// The questions it is known to ask, answered on its input.
+    pub(crate) answers: &'a [Answer<'a>],
+}
+
+/// A question a tool asks, and the answer it gets.
+pub(crate) struct Answer<'a> {
+    /// What its unfinished last line ends with: "Continue? (yes/no):".
+    pub(crate) prompt: &'a str,
+    /// What one of the lines before it holds, so a prompt of the same
+    /// words elsewhere is not taken for this one.
+    pub(crate) after: &'a str,
+    pub(crate) reply: &'a str,
+    /// What Details is told when it is answered.
+    pub(crate) note: &'a str,
+}
+
+/// The answer for the prompt `rest` stands at, after the finished `done`.
+fn answer_for<'a>(answers: &'a [Answer<'a>], done: &[String], rest: &str) -> Option<&'a Answer<'a>> {
+    answers.iter().find(|a| rest.trim_end().ends_with(a.prompt) && done.iter().rev().take(20).any(|l| l.contains(a.after)))
+}
+
+/// A line that waits for an answer: "Password:", "Trust this computer?",
+/// "Continue? [y/N]".
+fn is_question(line: &str) -> bool {
+    let line = line.trim_end();
+    let lower = line.to_ascii_lowercase();
+    line.ends_with(':') || line.ends_with('?') || lower.ends_with("[y/n]") || lower.ends_with("(y/n)")
+}
+
+/// The question a tool that failed asked last, when it gave up on it: with
+/// no input, xtool's own prompt reads the input's end and prints
+/// "Cancelled." (in a pseudo-terminal on the prompt's line: "Trust this
+/// device? Cancelled."). A question among its last lines, or one followed
+/// on its line by a few words only.
+fn gave_up_asking(lines: &[String]) -> Option<String> {
+    for line in lines.iter().rev().take(3) {
+        if line.starts_with("Error") {
+            continue;
+        }
+        if is_question(line) {
+            return Some(line.trim().to_owned());
+        }
+        for (at, _) in line.char_indices().rev().filter(|(_, c)| matches!(c, ':' | '?' | ']' | ')')) {
+            let (asked, after) = line.split_at(at + 1);
+            if is_question(asked) && after.trim().len() <= 20 && after.trim().split_whitespace().count() <= 2 {
+                return Some(asked.trim().to_owned());
+            }
+        }
+    }
+    None
+}
+
+/// `text` as readable lines: the finished ones (ended by a newline or a
+/// carriage return), each trimmed, and the unfinished rest.
+fn split_lines(text: &str) -> (Vec<String>, String) {
+    let end = text.rfind(['\n', '\r']).map_or(0, |i| i + 1);
+    let done = text[..end].split(['\n', '\r']).map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect();
+    (done, text[end..].trim().to_owned())
+}
+
+/// Its shape without numbers: "Installing 41%" and "Installing 42%" are one.
+fn shape(line: &str) -> String {
+    line.chars().filter(|c| !c.is_ascii_digit()).collect()
+}
+
+/// Runs a tool the way palera1n runs: no input, its output (stdout and
+/// stderr) in `log`, copied into the run log line by line while it runs
+/// ([`Follow`]), and each new line told to `say`, which shows it in the
+/// window's Details. A line of a progress counter is told at most every
+/// two seconds. The tool is stopped when `watch.limit` is up, or when it
+/// asks a question nobody here can answer.
+pub(crate) fn run_followed(command: &mut Command, log: (std::fs::File, std::path::PathBuf), watch: &Watch, say: &dyn Fn(&str)) -> Result<Followed> {
+    let (file, path) = log;
+    let follow = Follow::start_with(path.clone(), watch.label.to_owned(), watch.clean);
+    // Input only for the questions it is known to ask; without, the end
+    // of its input answers any question at once.
+    let input = if watch.answers.is_empty() { Stdio::null() } else { Stdio::piped() };
+    let spawned = file.try_clone().and_then(|out| command.stdin(input).stdout(out).stderr(file).spawn());
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(e) => {
+            follow.finish();
+            return Err(e.into());
+        }
+    };
+    let read = || (watch.clean)(&String::from_utf8_lossy(&std::fs::read(&path).unwrap_or_default()));
+    let until = Instant::now() + watch.limit;
+    let mut told = 0;
+    let mut last_told: Option<(String, Instant)> = None;
+    let mut tell = |line: &str| {
+        let again = last_told.as_ref().is_some_and(|(said, at)| shape(said) == shape(line) && at.elapsed() < Duration::from_secs(2));
+        if !again {
+            say(line);
+            last_told = Some((line.to_owned(), Instant::now()));
+        }
+    };
+    let mut input = child.stdin.take();
+    // How much of the output stood when the last answer went in, and how
+    // many answers went in: a question asked again and again is not
+    // answered for ever.
+    let (mut answered_at, mut answered) = (0usize, 0u32);
+    // The last thing it said, and since when it stands there.
+    let mut standing = (String::new(), Instant::now());
+    let ended = loop {
+        let exited = child.try_wait();
+        let text = read();
+        let (done, rest) = split_lines(&text);
+        for line in done.iter().skip(told) {
+            tell(line);
+        }
+        told = done.len().max(told);
+        match exited {
+            Ok(Some(status)) => {
+                if !rest.is_empty() {
+                    tell(&rest);
+                }
+                break Ok(Ended::Exited(status));
+            }
+            Ok(None) => {}
+            Err(e) => break Err(e),
+        }
+        if Instant::now() > until {
+            let _ = child.kill();
+            let _ = child.wait();
+            break Ok(Ended::TimedOut);
+        }
+        if let (Some(stdin), Some(answer)) = (input.as_mut(), (text.len() > answered_at && answered < 5).then(|| answer_for(watch.answers, &done, &rest)).flatten()) {
+            use std::io::Write;
+            orchard_cache::runlog::line(watch.label, &format!("(orchard answers \"{}\" to: {rest})", answer.reply));
+            tell(answer.note);
+            let _ = stdin.write_all(format!("{}\n", answer.reply).as_bytes()).and_then(|()| stdin.flush());
+            (answered_at, answered) = (text.len(), answered + 1);
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        }
+        if let Some(quiet) = watch.question {
+            let last = if rest.is_empty() { done.last().cloned().unwrap_or_default() } else { rest };
+            if last != standing.0 {
+                standing = (last, Instant::now());
+            } else if is_question(&last) && standing.1.elapsed() >= quiet {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Ok(Ended::Asked(last));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    drop(input);
+    follow.finish();
+    let ended = ended?;
+    let (mut lines, rest) = split_lines(&read());
+    lines.extend((!rest.is_empty()).then_some(rest));
+    // A failure right after a question: the question is what to say.
+    let ended = match ended {
+        Ended::Exited(status) if !status.success() && watch.question.is_some() => gave_up_asking(&lines).map_or(Ended::Exited(status), Ended::Asked),
+        ended => ended,
+    };
+    Ok(Followed { ended, lines })
+}
+
+/// `program` with `args` in a pseudo-terminal (`script`), so it writes each
+/// line at once and can be followed while it runs.
+pub(crate) fn in_terminal(program: &std::path::Path, args: &[std::ffi::OsString]) -> Command {
+    if cfg!(target_os = "macos") {
+        let mut c = Command::new("/usr/bin/script");
+        c.arg("-q").arg("/dev/null").arg(program).args(args);
+        c
+    } else {
+        let line = std::iter::once(program.as_os_str().to_owned())
+            .chain(args.iter().cloned())
+            .map(|a| shell_quote(&a.to_string_lossy()))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut c = Command::new("script");
+        c.args(["-q", "-e", "-c", &line, "/dev/null"]);
+        c
     }
 }
 
@@ -298,20 +517,7 @@ fn run_tool(executor: &Executor, session: &mut Session<Host>, from: Mode, name: 
     let progress = Progress::start(log_path.clone(), executor.events(), replug.as_ref().map(|w| w.done.clone()));
     // In a pseudo-terminal (`script`), so palera1n writes each line at once
     // and its progress can be followed while it runs.
-    let mut command = if cfg!(target_os = "macos") {
-        let mut c = Command::new("/usr/bin/script");
-        c.arg("-q").arg("/dev/null").arg(&palera1n).args(args);
-        c
-    } else {
-        let line = std::iter::once(palera1n.as_os_str().to_owned())
-            .chain(args.iter().cloned())
-            .map(|a| shell_quote(&a.to_string_lossy()))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let mut c = Command::new("script");
-        c.args(["-q", "-e", "-c", &line, "/dev/null"]);
-        c
-    };
+    let mut command = in_terminal(palera1n, args);
     // --busy-cpu: the exploit tool on a core of its own, the others busy
     // until it ends.
     let busy = (from == Mode::Dfu).then(crate::busy::plan).flatten().map(|(core, others)| {
@@ -410,7 +616,14 @@ fn last_error(log: &std::path::Path) -> Option<String> {
     (!message.is_empty()).then(|| format!("palera1n: {message}"))
 }
 
-fn strip_ansi(text: &str) -> String {
+/// A tool's output from a pseudo-terminal as plain text: no colors, no
+/// "^D" the terminal echoes for the input's end, no other control
+/// characters but line ends and tabs.
+pub(crate) fn plain(text: &str) -> String {
+    strip_ansi(&text.replace("^D\u{8}\u{8}", "")).chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t')).collect()
+}
+
+pub(crate) fn strip_ansi(text: &str) -> String {
     let mut out = String::new();
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
@@ -769,5 +982,110 @@ mod palera1n_errors {
             vec!["05:07:01  Setting up the exploit", "05:07:02  UaF race: heuristic strategy failed, setup packet was not accepted (×2)", "05:07:45  Error: Unable to perform checkm8: ffffffff"]
         );
         assert_eq!(readable(v24, 1), vec!["05:07:45  Error: Unable to perform checkm8: ffffffff"]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A tool played by the shell: `script` is what it does.
+    fn tool(script: &str) -> Command {
+        let mut command = Command::new("sh");
+        command.args(["-c", script]);
+        command
+    }
+
+    fn log(dir: &tempfile::TempDir) -> (std::fs::File, std::path::PathBuf) {
+        let path = dir.path().join("tool.log");
+        (std::fs::File::create(&path).unwrap(), path)
+    }
+
+    fn watch(limit: Duration, question: Option<Duration>) -> Watch<'static> {
+        Watch { label: "tool", limit, question, clean: strip_ansi, answers: &[] }
+    }
+
+    #[test]
+    fn each_line_of_stdout_and_stderr_reaches_say() {
+        let dir = tempfile::tempdir().unwrap();
+        let said = std::cell::RefCell::new(Vec::new());
+        let ran = run_followed(
+            &mut tool("echo 'Logging in'; echo 'Error: no device' >&2; printf '\\033[32mdone\\033[0m'"),
+            log(&dir),
+            &watch(Duration::from_secs(20), Some(Duration::from_secs(5))),
+            &|line| said.borrow_mut().push(line.to_owned()),
+        )
+        .unwrap();
+        assert!(matches!(ran.ended, Ended::Exited(s) if s.success()), "{:?}", ran.ended);
+        assert_eq!(*said.borrow(), ["Logging in", "Error: no device", "done"]);
+        assert_eq!(ran.lines, ["Logging in", "Error: no device", "done"]);
+    }
+
+    #[test]
+    fn a_progress_counter_is_told_once_not_every_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let said = std::cell::RefCell::new(Vec::new());
+        run_followed(&mut tool("for i in 1 2 3 4 5; do printf 'Installing %s%%\\r' $i; done; echo; echo Installed"), log(&dir), &watch(Duration::from_secs(20), None), &|line| {
+            said.borrow_mut().push(line.to_owned())
+        })
+        .unwrap();
+        assert_eq!(*said.borrow(), ["Installing 1%", "Installed"]);
+    }
+
+    #[test]
+    fn the_time_limit_stops_the_tool_and_keeps_its_last_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let started = Instant::now();
+        let ran = run_followed(&mut tool("echo 'Installing'; echo 'Waiting for the device'; exec sleep 60"), log(&dir), &watch(Duration::from_secs(1), None), &|_| {}).unwrap();
+        assert!(matches!(ran.ended, Ended::TimedOut), "{:?}", ran.ended);
+        assert!(started.elapsed() < Duration::from_secs(10), "stopped at once, not after the sleep");
+        assert_eq!(ran.last(1), "Waiting for the device");
+    }
+
+    #[test]
+    fn a_question_nobody_answers_ends_the_tool_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let ran = run_followed(
+            &mut tool("echo 'Installing'; printf 'Revoke the old certificate? '; exec sleep 60"),
+            log(&dir),
+            &watch(Duration::from_secs(30), Some(Duration::from_millis(300))),
+            &|_| {},
+        )
+        .unwrap();
+        match ran.ended {
+            Ended::Asked(question) => assert_eq!(question, "Revoke the old certificate?"),
+            other => panic!("not asked: {other:?}"),
+        }
+    }
+
+    /// xtool in the installer window: its prompt reads the input's end,
+    /// it prints "Cancelled." and fails (tools#129).
+    #[test]
+    fn a_question_the_tool_cancels_by_itself_is_surfaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let ran = run_followed(
+            &mut tool("echo 'Installing'; printf 'A certificate exists already. Revoke it? [y/n] '; read a; echo 'Cancelled.'; exit 1"),
+            log(&dir),
+            &watch(Duration::from_secs(20), Some(Duration::from_secs(5))),
+            &|_| {},
+        )
+        .unwrap();
+        match ran.ended {
+            Ended::Asked(question) => assert_eq!(question, "A certificate exists already. Revoke it? [y/n]"),
+            other => panic!("not asked: {other:?}"),
+        }
+        let lines = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(gave_up_asking(&lines(&["Signing", "Trust this device? Cancelled."])).as_deref(), Some("Trust this device?"));
+        assert_eq!(gave_up_asking(&lines(&["Trust this device?", "Cancelled."])).as_deref(), Some("Trust this device?"));
+        assert_eq!(gave_up_asking(&lines(&["Signing", "Error: no device found"])), None);
+        assert_eq!(gave_up_asking(&lines(&["Installed: 3 files copied to the device"])), None);
+    }
+
+    #[test]
+    fn questions_and_lines_are_told_apart() {
+        assert!(is_question("Password:") && is_question("Trust? ") && is_question("Go on [y/N]"));
+        assert!(!is_question("Installing 40%") && !is_question("Logging in..."));
+        assert_eq!(plain("^D\u{8}\u{8}\u{1b}[1mInstalling\u{1b}[0m\u{7}\r\n"), "Installing\r\n");
+        assert_eq!(split_lines("one\r\ntwo\rthree"), (vec!["one".to_owned(), "two".to_owned()], "three".to_owned()));
     }
 }

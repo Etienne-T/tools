@@ -146,7 +146,7 @@ fn diagnostics(installer: &Installer) -> String {
     let flags: Vec<String> = std::env::vars().filter(|(k, _)| k.starts_with("ORCHARD_")).map(|(k, v)| format!("{k}={v}")).collect();
     let mut out = format!(
         "Orchard Installer {} · {} · {} {}\nDevice: {device}\nFlags: {}\nAttempt: {}\nStage: {}\n",
-        env!("CARGO_PKG_VERSION"),
+        orchard_version::get(),
         orchard_flow::system_name(),
         std::env::consts::OS,
         std::env::consts::ARCH,

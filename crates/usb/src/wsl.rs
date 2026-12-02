@@ -323,7 +323,15 @@ struct Real {
 
 impl Windows for Real {
     fn usbipd(&mut self, args: &[&str]) -> Option<String> {
-        let out = bounded(Command::new(&self.exe).args(args), Duration::from_secs(20))?;
+        // A failure into the run log (stderr), with what usbipd said.
+        let Some(out) = bounded(Command::new(&self.exe).args(args), Duration::from_secs(20)) else {
+            eprintln!("wsl: usbipd {} did not answer within 20 s", args.join(" "));
+            return None;
+        };
+        if !out.status.success() {
+            let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            eprintln!("wsl: usbipd {} failed ({}): {}", args.join(" "), out.status, said.trim());
+        }
         out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
@@ -336,7 +344,18 @@ impl Windows for Real {
         let mut command = Command::new("powershell.exe");
         command.args(["-NoProfile", "-NonInteractive", "-Command", &outer]);
         // The person answers Windows' prompt meanwhile.
-        bounded(&mut command, Duration::from_secs(300)).is_some_and(|o| o.status.success())
+        match bounded(&mut command, Duration::from_secs(300)) {
+            Some(out) if out.status.success() => true,
+            Some(out) => {
+                let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+                eprintln!("wsl: the administrator step failed or was declined ({}): {}", out.status, said.trim());
+                false
+            }
+            None => {
+                eprintln!("wsl: the administrator step was not answered within 5 minutes");
+                false
+            }
+        }
     }
 
     fn attach(&mut self, busid: &str) -> Option<u32> {

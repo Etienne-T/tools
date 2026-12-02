@@ -194,6 +194,13 @@ pub fn agx_g9p<'a>(kc: &Kernelcache<'a>) -> Result<&'a [u8]> {
     agx_g9p_image(kc.read(section.addr, section.size)?)
 }
 
+/// A10X uses the G9P image layout in its own RTBuddy bundle.
+pub fn agx_g9g<'a>(kc: &Kernelcache<'a>) -> Result<&'a [u8]> {
+    let sections = kc.kext("com.apple.AGXFirmwareKextG9GRTBuddy")?;
+    let section = kc.section("__TEXT", "__const", &sections)?;
+    agx_g9p_image(kc.read(section.addr, section.size)?)
+}
+
 fn agx_g9p_image(constant: &[u8]) -> Result<&[u8]> {
     let start = constant
         .iter()
@@ -396,6 +403,35 @@ pub fn vxd<'a>(kc: &Kernelcache<'a>) -> Result<&'a [u8]> {
             "AppleD5500 does not hold exactly one VXD firmware record",
         )),
     }
+}
+
+/// AVE2 video encoder firmware: the ARM images in AppleAVE2's
+/// `__TEXT.__const`, one per chip family (iOS 14.5 has "rhea" for the A10 and
+/// "cronus"). The recipe's hash picks one; see [`ave2_split`].
+pub fn ave2_images<'a>(kc: &Kernelcache<'a>) -> Result<Vec<&'a [u8]>> {
+    let sections = kc.kext("com.apple.driver.AppleAVE2")?;
+    let constant = kc.section("__TEXT", "__const", &sections)?;
+    Ok(ave2_split(kc.read(constant.addr, constant.size)?))
+}
+
+/// The images in `constant`: each starts with an ARM vector table (a branch,
+/// then seven branches to themselves) and has "FFW Application" at 0x40, and
+/// it runs to the next image or the section's end.
+fn ave2_split(constant: &[u8]) -> Vec<&[u8]> {
+    const SPIN: [u8; 4] = [0xfe, 0xff, 0xff, 0xea];
+    let starts: Vec<usize> = (0..constant.len().saturating_sub(0x50))
+        .filter(|&at| {
+            constant[at + 3] == 0xea
+                && constant[at + 4..at + 0x20].chunks(4).all(|w| w == SPIN)
+                && &constant[at + 0x40..at + 0x50] == b"FFW Application\0"
+        })
+        .collect();
+    let ends = starts.iter().skip(1).copied().chain([constant.len()]);
+    starts
+        .iter()
+        .zip(ends)
+        .map(|(&start, end)| &constant[start..end])
+        .collect()
 }
 
 #[cfg(test)]
@@ -641,6 +677,34 @@ mod tests {
         outside[28..32].copy_from_slice(&1000u32.to_le_bytes()); // its L2 block lies beyond the end
         for broken in [unknown, looped, outside, one[..one.len() - 1].to_vec()] {
             assert!(agx_g4p_ldrs(&broken).is_empty());
+        }
+    }
+
+    /// An AVE2 image: its vector table, "FFW Application" at 0x40, `body`.
+    fn ave2(reset: u8, body: &[u8]) -> Vec<u8> {
+        let mut v = vec![reset, 0x58, 0x01, 0xea];
+        (0..7).for_each(|_| v.extend([0xfe, 0xff, 0xff, 0xea]));
+        v.resize(0x40, 0);
+        v.extend(b"FFW Application\0");
+        v.extend(body);
+        v
+    }
+
+    #[test]
+    fn ave2_images_run_from_one_vector_table_to_the_next() {
+        let (one, two) = (ave2(0xe1, b"rhea"), ave2(0x3c, b"cronus, longer"));
+        let mut constant = vec![0x5a; 9];
+        constant.extend(&one);
+        constant.extend(&two);
+        assert_eq!(ave2_split(&constant), vec![&one[..], &two[..]]);
+
+        // Without its name, or with a vector that doesn't spin, it is data.
+        let mut unnamed = one.clone();
+        unnamed[0x40] = b'f';
+        let mut moving = one.clone();
+        moving[8] = 0x10;
+        for data in [unnamed, moving, one[..0x4f].to_vec()] {
+            assert!(ave2_split(&data).is_empty());
         }
     }
 

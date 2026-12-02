@@ -348,9 +348,10 @@ fn continue_from_ios_restarts_into_recovery_and_the_guided_run_follows() {
     // Off USB on its way: nothing changes.
     let (s, e) = update(app, s, Event::Detached { id: ipad.id.clone() });
     assert!(e.is_empty() && matches!(s, State::DfuAgain { .. }));
-    // In recovery mode: the run, waiting for Start.
+    // In recovery mode: the run, waiting for Start, and the device set to
+    // start normally again (auto-boot) at once.
     let (s, e) = update(app, s, recovery(ipad6()));
-    assert!(e.is_empty());
+    assert_eq!(e, vec![Effect::PrepareRecovery(ipad.id.clone())]);
     assert_eq!(phase(&s), Some(recovery::Phase::ready()));
     assert!(matches!(&s, State::DfuAgain { device, .. } if device.os == OsVersion::Exact(v("16.5"))), "the version it told stays");
     // DFU mode: the helper is started.
@@ -378,11 +379,22 @@ fn a_device_that_cannot_be_sent_into_recovery_says_why_until_it_goes() {
 fn continue_from_recovery_starts_at_the_steps_and_from_dfu_at_once() {
     let app = App::Installer;
     let (s, e) = run(app, State::start(), vec![recovery(ipad6()), Event::Continue]);
-    assert!(e.is_empty(), "nothing is sent before Start");
+    // Only auto-boot is set before Start: a device put into DFU mode by hand
+    // from here must still start its own iBoot normally (checkra1n on A7).
+    assert_eq!(e, vec![Effect::PrepareRecovery(ipad6().id)], "only auto-boot before Start");
     assert_eq!(phase(&s), Some(recovery::Phase::ready()));
     let (s, e) = run(app, State::start(), vec![dfu(ipad6()), Event::Continue]);
     assert_eq!(e, vec![Effect::BootIpadosWithOverlay(ipad6().id)]);
     assert_eq!(kind(app, &s), ScreenKind::WaitingForIpados);
+}
+
+#[test]
+fn auto_boot_failing_before_start_changes_nothing() {
+    let app = App::Installer;
+    let s = run_ready();
+    let (after, e) = update(app, s.clone(), Event::RecoveryFailed("the device is no longer in recovery mode".into()));
+    assert!(e.is_empty());
+    assert_eq!(after, s, "no problem shown before Start");
 }
 
 #[test]
@@ -517,6 +529,43 @@ fn dopamine_needs_ios_running_the_installer_leaves_recovery_but_not_dfu() {
     let (s, e) = update_with(app, &ctx, s, seen(on(ipad6(), "17.7"), UsbMode::Normal));
     assert_eq!(e, vec![Effect::InstallHelper(ipad6().id)]);
     assert_eq!(kind(app, &s), ScreenKind::HelperInstalling);
+}
+
+#[test]
+fn dopamine_chosen_after_palera1n_failed_leaves_the_round_into_dfu() {
+    let app = App::Installer;
+    let ipad = on(ipad6(), "15.8.6");
+    let palera1n_failed = |flow: Flow| {
+        // palera1n by default: into DFU mode, its start, and iPadOS again.
+        let (flow, _) = step(app, flow, seen(ipad.clone(), UsbMode::Normal));
+        let (flow, _) = step(app, flow, Event::Continue);
+        let (flow, _) = step(app, flow, dfu(ipad6()));
+        assert_eq!(kind(app, &flow.state), ScreenKind::WaitingForIpados);
+        let (flow, _) = step(app, flow, Event::ChainFailed("it restarted normally instead".into()));
+        let (flow, _) = step(app, flow, seen(ipad.clone(), UsbMode::Normal));
+        assert!(matches!(flow.state, State::DfuAgain { why: Again::RetryPrepare, .. }));
+        flow
+    };
+    let dopamine = Options { helper: Some(Helper::Dopamine), ..Options::default() };
+    // Another choice there changes nothing yet.
+    let flow = palera1n_failed(Flow::new());
+    let (flow, e) = step(app, flow, Event::SetOptions(Options { helper: Some(Helper::Checkra1n), ..Options::default() }));
+    assert!(e.is_empty() && matches!(flow.state, State::DfuAgain { .. }));
+    // Dopamine: found again as it is (iPadOS), and Continue takes the app.
+    let (flow, e) = step(app, palera1n_failed(Flow::new()), Event::SetOptions(dopamine.clone()));
+    assert!(e.is_empty() && flow.start_problem.is_none());
+    assert!(matches!(&flow.state, State::Found { mode: UsbMode::Normal, restart: false, .. }));
+    let (flow, e) = step(app, flow, Event::Continue);
+    assert_eq!(e, vec![Effect::InstallHelper(ipad.id.clone())]);
+    assert_eq!(kind(app, &flow.state), ScreenKind::HelperInstalling);
+    // Already in recovery mode: the installer restarts it for the app.
+    let (flow, _) = step(app, palera1n_failed(Flow::new()), recovery(ipad6()));
+    let (flow, _) = step(app, flow, Event::SetOptions(dopamine.clone()));
+    assert!(matches!(&flow.state, State::Found { mode: UsbMode::Recovery, .. }));
+    let (flow, e) = step(app, flow, Event::Continue);
+    assert_eq!(e, vec![Effect::PrepareRecovery(ipad.id.clone()), Effect::RestartFromRecovery(ipad.id.clone())]);
+    // The choice stays through Start over.
+    assert_eq!(flow.options, dopamine);
 }
 
 #[test]

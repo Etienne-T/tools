@@ -111,7 +111,8 @@ impl<'a> Inputs<'a> {
             Location::Kernelcache {
                 restore: Some(restore),
                 ..
-            } => restore,
+            }
+            | Location::MemberOf { restore, .. } => restore,
             _ => &self.recipe.ipsw,
         };
         let key = match &input.sha256 {
@@ -195,7 +196,9 @@ impl Firmware {
         limit: u64,
     ) -> Result<Vec<u8>> {
         let bytes = match &input.location {
-            Location::Member(member) => self.member(member, limit)?,
+            Location::Member(member) | Location::MemberOf { member, .. } => {
+                self.member(member, limit)?
+            }
             Location::System(path) => {
                 let class = self
                     .manifest
