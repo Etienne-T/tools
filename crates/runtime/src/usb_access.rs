@@ -113,10 +113,18 @@ pub fn request() -> Result<()> {
     }
     // pkexec first in a desktop session; when it fails (no polkit agent,
     // authentication refused), sudo in the terminal gets its turn.
+    // What they say goes into the run log (stderr), and the last of it
+    // into the error; the password prompt stays on the terminal or in the
+    // desktop's own dialog.
     let mut status = None;
     for tool in tools {
-        let s = Command::new(tool).args(["/bin/sh", "-c", &script(&file)]).status();
-        let ok = s.as_ref().is_ok_and(|s| s.success());
+        let s = Command::new(tool).args(["/bin/sh", "-c", &script(&file)]).stdin(std::process::Stdio::inherit()).output();
+        if let Ok(out) = &s {
+            for line in String::from_utf8_lossy(&out.stdout).lines().chain(String::from_utf8_lossy(&out.stderr).lines()) {
+                eprintln!("usb access: {tool}: {line}");
+            }
+        }
+        let ok = s.as_ref().is_ok_and(|s| s.status.success());
         status = Some(s);
         if ok {
             break;
@@ -125,8 +133,11 @@ pub fn request() -> Result<()> {
     let status = status.expect("one tool was tried");
     let _ = std::fs::remove_file(&file);
     match status {
-        Ok(s) if s.success() => Ok(()),
-        Ok(s) => Err(Error::new(Code::Usb, format!("installing the USB rule failed or was cancelled ({s})"))),
+        Ok(out) if out.status.success() => Ok(()),
+        Ok(out) => {
+            let said = String::from_utf8_lossy(&out.stderr).lines().rev().find(|l| !l.trim().is_empty()).map(|l| format!(": {}", l.trim())).unwrap_or_default();
+            Err(Error::new(Code::Usb, format!("installing the USB rule failed or was cancelled ({}){said}", out.status)))
+        }
         Err(e) => Err(e.into()),
     }
 }

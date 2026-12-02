@@ -11,6 +11,19 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 ### Installer and launcher
 
+- Installing the helper app with an Apple ID (xtool, on Linux and on a Mac
+  without Xcode) shows what xtool says, line by line, in the installer's
+  Details and the run log, like palera1n's output, and gets through
+  xtool's questions without a terminal: when a free Apple ID already has
+  its maximum of development certificates, the old one is replaced (this
+  failed with "Cancelled." before), and an Apple ID in several teams
+  signs in with the first. It no longer waits forever: xtool is stopped
+  after 10 minutes, and a question it has never been seen to ask ends the
+  step at once, with that question as the error. The Apple ID, password and two-factor code
+  never appear in Details or the run log. Xcode's install on a Mac shows
+  its lines the same way, and checkra1n's output, a failed USB permission
+  setup on Linux and failed usbipd steps on Windows now reach the run log.
+
 - The nightly carries the graphical installer and the launcher too, and a
   release is that nightly promoted: the same files, with only the version
   written in, published minutes after the version change instead of being
