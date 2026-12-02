@@ -10,14 +10,15 @@ use crate::{im4p, img4, lzfse, lzss, Error, Result};
 /// Decompressed kernels larger than this are refused.
 const MAX_KERNEL: usize = 256 << 20;
 
-/// The bundle ids `smartio` accepts: A10, A9, A8 and A8X, A7, A10X. The
-/// first is what `smartio-from-kernelcache@1` means.
+/// The bundle ids `smartio` accepts: A10, A9, A8 and A8X, A7, A10X, A11.
+/// The first is what `smartio-from-kernelcache@1` means.
 pub const SMARTIO_KEXTS: &[&str] = &[
     "com.apple.driver.AppleT8010SmartIO",
     "com.apple.driver.AppleS8000SmartIO",
     "com.apple.driver.AppleT7000SmartIO",
     "com.apple.driver.AppleS5L8960XSmartIO",
     "com.apple.driver.AppleT8011SmartIO",
+    "com.apple.driver.AppleT8015SmartIO",
 ];
 
 /// Decodes a kernelcache IM4P to the ARM64 kernel Mach-O.
@@ -189,19 +190,29 @@ pub fn smartio<'a>(kc: &Kernelcache<'a>, bundle: &str) -> Result<&'a [u8]> {
 /// A10 GPU firmware: a build-variant C string followed by an ARM image in
 /// AGXFirmwareKextG9PRTBuddy's __TEXT.__const. The recipe pins the image hash.
 pub fn agx_g9p<'a>(kc: &Kernelcache<'a>) -> Result<&'a [u8]> {
-    let sections = kc.kext("com.apple.AGXFirmwareKextG9PRTBuddy")?;
-    let section = kc.section("__TEXT", "__const", &sections)?;
-    agx_g9p_image(kc.read(section.addr, section.size)?)
+    agx_rtbuddy(kc, "com.apple.AGXFirmwareKextG9PRTBuddy")
 }
 
 /// A10X uses the G9P image layout in its own RTBuddy bundle.
 pub fn agx_g9g<'a>(kc: &Kernelcache<'a>) -> Result<&'a [u8]> {
-    let sections = kc.kext("com.apple.AGXFirmwareKextG9GRTBuddy")?;
-    let section = kc.section("__TEXT", "__const", &sections)?;
-    agx_g9p_image(kc.read(section.addr, section.size)?)
+    agx_rtbuddy(kc, "com.apple.AGXFirmwareKextG9GRTBuddy")
 }
 
-fn agx_g9p_image(constant: &[u8]) -> Result<&[u8]> {
+/// A11 GPU firmware: laid out as the A10's, in AGXFirmwareKextG10PRTBuddy's
+/// __TEXT.__const. The recipe pins the image hash.
+pub fn agx_g10p<'a>(kc: &Kernelcache<'a>) -> Result<&'a [u8]> {
+    agx_rtbuddy(kc, "com.apple.AGXFirmwareKextG10PRTBuddy")
+}
+
+fn agx_rtbuddy<'a>(kc: &Kernelcache<'a>, bundle: &str) -> Result<&'a [u8]> {
+    let sections = kc.kext(bundle)?;
+    let section = kc.section("__TEXT", "__const", &sections)?;
+    agx_rtbuddy_image(kc.read(section.addr, section.size)?)
+}
+
+/// The image behind the build-variant C string (`\0Release\0` on A10 and
+/// A11): what the kext's `requestFirmwareBinary` hands to the GPU.
+fn agx_rtbuddy_image(constant: &[u8]) -> Result<&[u8]> {
     let start = constant
         .iter()
         .position(|b| *b != 0)
@@ -624,13 +635,25 @@ mod tests {
         let start = constant.len();
         constant.extend(vec![0; 4096]);
         constant[start..start + 4].copy_from_slice(&[0x0e, 0, 0, 0xea]);
-        assert_eq!(agx_g9p_image(&constant).unwrap(), &constant[start..]);
-        assert!(agx_g9p_image(&constant[..constant.len() - 1]).is_err());
+        assert_eq!(agx_rtbuddy_image(&constant).unwrap(), &constant[start..]);
+        assert!(agx_rtbuddy_image(&constant[..constant.len() - 1]).is_err());
         constant[start + 3] = 0;
-        assert!(agx_g9p_image(&constant).is_err());
+        assert!(agx_rtbuddy_image(&constant).is_err());
         for malformed in [b"".as_slice(), b"\0\0", b"Release", b"\x01\0", b"Release\0"] {
-            assert!(agx_g9p_image(malformed).is_err());
+            assert!(agx_rtbuddy_image(malformed).is_err());
         }
+    }
+
+    #[test]
+    fn a11_gpu_firmware_is_laid_out_as_the_a10s() {
+        // AGXFirmwareKextG10PRTBuddy's __TEXT.__const: one NUL, the variant,
+        // then the image `requestFirmwareBinary` returns, 9 bytes in.
+        let mut constant = b"\0Release\0".to_vec();
+        assert_eq!(constant.len(), 9);
+        let mut image = vec![0; 0x5d320];
+        image[..8].copy_from_slice(&[0x06, 0, 0, 0xea, 0xfe, 0xff, 0xff, 0xea]);
+        constant.extend(&image);
+        assert_eq!(agx_rtbuddy_image(&constant).unwrap(), image);
     }
 
     /// A META LDR: header, one L1 record (command 0) and its L2 block.
