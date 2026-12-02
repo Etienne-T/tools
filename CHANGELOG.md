@@ -19,6 +19,10 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
   XR's audio codec from the IPSW (`cs42l75-clp@1`, from
   `Firmware/N841_CallanFirmware.im4p`): without it the XR's speakers stay
   silent under Linux.
+- Firmware recipes can take the iPhone 8, 8 Plus and X's SmartIO firmware
+  (`smartio-from-kernelcache@2` with `com.apple.driver.AppleT8015SmartIO`)
+  and their GPU firmware (`agx-g10p-firmware-from-kernelcache@1`) from the
+  kernelcache.
 
 ### Installer and launcher
 
