@@ -874,7 +874,7 @@ fn loaded_input(recipe: &Recipe, stages: &[String], name: &str) -> Result<()> {
 
 fn member<'a>(recipe: &'a Recipe, name: &str) -> Result<&'a str> {
     match recipe.inputs.get(name).map(|i| &i.location) {
-        Some(Location::Member(path)) => Ok(path),
+        Some(Location::Member(path)) | Some(Location::MemberOf { member: path, .. }) => Ok(path),
         _ => Err(Error::new(Code::Format, "boot input needs an archive member").context(name)),
     }
 }
