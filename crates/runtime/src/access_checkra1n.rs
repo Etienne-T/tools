@@ -46,6 +46,30 @@ fn fail(message: impl Into<String>) -> Error {
     Error::new(Code::Refused, message.into())
 }
 
+/// The A7's chip file (`soc`): checkra1n's Linux build doesn't support it
+/// officially, though it often works, so the route keeps trying there.
+const A7: &str = "s5l8960x";
+const LINUX_A7: &str = "checkra1n's Linux build doesn't support A7 devices officially. If it keeps failing, run this step from a Mac; the rest of the install works from Linux.";
+
+/// A failed start on a chip with `soc`, with one more line under it on a
+/// Linux host for an A7 device; any other failure stays as it is.
+fn on_host(mut error: Error, soc: &str, linux: bool) -> Error {
+    if linux && soc == A7 {
+        error.hint = Some(match error.hint.take() {
+            Some(hint) => format!("{hint}\n{LINUX_A7}"),
+            None => LINUX_A7.to_owned(),
+        });
+    }
+    error
+}
+
+/// checkra1n's start on the device, and the SSH connection it brings; a
+/// failure of either says what helps on this host.
+fn start(executor: &Executor, soc: &str) -> Result<(String, Ssh)> {
+    let started = start_ios(executor).and_then(|udid| Ssh::open(&udid).map(|ssh| (udid, ssh)));
+    started.map_err(|e| on_host(e, soc, cfg!(target_os = "linux")))
+}
+
 /// The one device running iOS on USB, by its UDID.
 fn udid() -> Result<Option<String>> {
     let mut usb: Vec<_> = usbmux::devices(Path::new(usbmux::SOCKET))?.into_iter().filter(|d| d.usb).collect();
@@ -72,16 +96,26 @@ fn not_running(error: &Error) -> bool {
     error.code == Code::NotFound
 }
 
+/// checkra1n 0.12.4 for macOS is an Intel program: on Apple silicon it
+/// needs Rosetta, and without it macOS refuses to start it ("Bad CPU type").
+fn spawn_error(error: std::io::Error) -> Error {
+    if cfg!(target_os = "macos") && error.raw_os_error() == Some(86) {
+        return fail("checkra1n needs Rosetta on this Mac. Install it with: softwareupdate --install-rosetta --agree-to-license");
+    }
+    error.into()
+}
+
 /// Runs checkra1n until the device's SSH server answers, and returns the
 /// device's UDID.
 fn start_ios(executor: &Executor) -> Result<String> {
-    let (pin, release) = crate::flags::checkra1n_pin().ok_or_else(|| Error::new(Code::NotFound, "checkra1n publishes no build for this computer"))?;
+    // 0.12.4: the build whose start brings its loader and SSH server.
+    let (pin, release) = crate::flags::checkra1n_jailbreak_pin().ok_or_else(|| Error::new(Code::NotFound, "checkra1n publishes no build for this computer"))?;
     let checkra1n = executor.palera1n(pin, release)?;
     let (log, log_path) = executor.log_file("checkra1n")?;
     let mut command = Command::new(&checkra1n);
-    // -v: it says when the device drops off after the exploit, which the
-    // USB port reset goes by.
-    command.args(["--cli", "-v"]).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
+    // Verbose: it says when the device drops off after the exploit, which
+    // the USB port reset goes by.
+    command.args(["--cli", "--verbose-logging"]).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
     // Resolved while the device is in DFU mode: its node goes away after.
     let reset_off = crate::flags::port_reset().is_some_and(|w| w.is_zero());
     let in_dfu: Vec<_> = orchard_usb::list().map(|all| all.into_iter().filter(|d| d.mode == orchard_usb::Mode::Dfu).collect()).unwrap_or_default();
@@ -95,7 +129,7 @@ fn start_ios(executor: &Executor) -> Result<String> {
         crate::busy::pin(&mut command, core);
         crate::busy::Busy::start(&others)
     });
-    let mut child = command.spawn()?;
+    let mut child = command.spawn().map_err(spawn_error)?;
     let until = Instant::now() + BOOT;
     let outcome = loop {
         std::thread::sleep(Duration::from_secs(3));
@@ -324,11 +358,11 @@ pub struct Companion {
 
 const COMPANION: &str = "/private/var/OrchardCompanion";
 
-/// Starts iOS on the device in DFU mode with checkra1n and the companion's
-/// `helper` there, taking `token` and saying `system` for what is installed.
-pub fn companion(executor: &Executor, helper: &[u8], token: &str, system: &str) -> Result<Companion> {
-    let udid = start_ios(executor)?;
-    let ssh = Ssh::open(&udid)?;
+/// Starts iOS on the device in DFU mode, on a chip with `soc`, with
+/// checkra1n and the companion's `helper` there, taking `token` and saying
+/// `system` for what is installed.
+pub fn companion(executor: &Executor, soc: &str, helper: &[u8], token: &str, system: &str) -> Result<Companion> {
+    let (udid, ssh) = start(executor, soc)?;
     let (program, pidfile) = (format!("{COMPANION}/orchard-companion"), format!("{COMPANION}/helper.pid"));
     ssh.must(
         &format!("if [ -f {pidfile} ]; then kill \"$(cat {pidfile})\" 2>/dev/null; fi; rm -rf {COMPANION}; umask 077; mkdir -p {COMPANION}"),
@@ -391,13 +425,13 @@ fn refused<T>(connected: &Result<T>) -> bool {
 /// `done` waits for the person to say they have finished, watching `gone`
 /// meanwhile, and is asked again when a resize still runs. A device that
 /// restarts without checkra1n (after the app renamed iOS's snapshot) starts
-/// over with checkra1n. `say` is told each step.
-pub fn run(executor: &Executor, app: &Older, say: &dyn Fn(&str), done: &mut dyn FnMut(&dyn Fn() -> bool) -> Result<Asked>) -> Result<()> {
+/// over with checkra1n. `soc` is the device's chip; `say` is told each step.
+pub fn run(executor: &Executor, soc: &str, app: &Older, say: &dyn Fn(&str), done: &mut dyn FnMut(&dyn Fn() -> bool) -> Result<Asked>) -> Result<()> {
     if !app.app.iter().any(|(path, _)| path == "ResizeAPFS") {
         return Err(Error::new(Code::Format, "the release's app for iOS 12 to 14 has no executable"));
     }
     loop {
-        match round(executor, app, say, done)? {
+        match round(executor, soc, app, say, done)? {
             Asked::Done => return Ok(()),
             Asked::Restarted => say(RESTARTED),
         }
@@ -405,11 +439,10 @@ pub fn run(executor: &Executor, app: &Older, say: &dyn Fn(&str), done: &mut dyn 
 }
 
 /// One checkra1n start and one session.
-fn round(executor: &Executor, app: &Older, say: &dyn Fn(&str), done: &mut dyn FnMut(&dyn Fn() -> bool) -> Result<Asked>) -> Result<Asked> {
+fn round(executor: &Executor, soc: &str, app: &Older, say: &dyn Fn(&str), done: &mut dyn FnMut(&dyn Fn() -> bool) -> Result<Asked>) -> Result<Asked> {
     say("Starting iOS with checkra1n");
-    let udid = start_ios(executor)?;
+    let (udid, ssh) = start(executor, soc)?;
     say("iOS is up; copying Resize APFS");
-    let ssh = Ssh::open(&udid)?;
     ssh.must(&format!("{}; {}", leftover(OLD_SESSION, OLD_APP), leftover(SESSION, APP)), "Removing an earlier session", None)?;
     // 755: the app runs as mobile and must read its bundle; the helper trusts
     // it only while nobody but root can change it.
@@ -503,6 +536,21 @@ mod tests {
         let nowhere = std::env::temp_dir().join("orchard-no-usbmuxd-here");
         assert!(not_running(&usbmux::devices(&nowhere).unwrap_err()));
         assert!(!not_running(&fail("more than one device running iOS is connected; connect only the one to resize")));
+    }
+
+    #[test]
+    fn a_failed_start_on_linux_says_a7_is_not_officially_supported() {
+        let failed = || fail("checkra1n failed (exit status: 1); its log: /tmp/checkra1n.log");
+        let a7 = on_host(failed(), "s5l8960x", true);
+        assert_eq!(a7.message, failed().message);
+        assert_eq!(a7.hint.as_deref(), Some(LINUX_A7));
+        assert!(a7.to_string().ends_with(&format!("\n{LINUX_A7}")));
+        // Under a hint the error already has.
+        let hinted = on_host(failed().hint("unlock the device"), "s5l8960x", true);
+        assert_eq!(hinted.hint.as_deref(), Some(format!("unlock the device\n{LINUX_A7}").as_str()));
+        // An A8 on Linux, and an A7 on a Mac: no line.
+        assert_eq!(on_host(failed(), "t7000", true).hint, None);
+        assert_eq!(on_host(failed(), "s5l8960x", false).hint, None);
     }
 
     #[test]

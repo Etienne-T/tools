@@ -75,9 +75,6 @@ fn approve(approved: bool, cx: &mut Context<Installer>) -> impl IntoElement {
     div().flex().flex_row().items_center().gap(px(10.)).child(boxed).child(label)
 }
 
-/// The address an installed system answers on over the USB cable.
-const USB_ADDRESS: &str = "172.16.42.1";
-
 /// "Allow SSH from this computer", with its (i) (3.2).
 fn ssh_row(account: &Account, cx: &mut Context<Installer>) -> impl IntoElement {
     let on = account.ssh;
@@ -113,7 +110,11 @@ pub fn ssh_dialog(installer: &Installer, focus: &gpui::FocusHandle, cx: &mut Con
             "Adds this computer's SSH keys to {}, so you can sign in from here without a password, over the USB cable:",
             sys()
         )))
-        .child(div().font_family(MONO).text_size(px(13.)).text_color(c(SUBTITLE)).child(format!("ssh {}@{USB_ADDRESS}", installer.username)))
+        .child(div().font_family(MONO).text_size(px(13.)).text_color(c(SUBTITLE)).child({
+            // The name this device gets for plain ssh, where it is certain already.
+            let name = installer.flow.state.device().zip(crate::EXECUTOR.get()).and_then(|(d, e)| orchard_runtime::ssh_config::coming_for(e, d));
+            orchard_flow::ssh_command(&installer.username, name.as_deref())
+        }))
         .child(div().w_full().flex().flex_row().justify_end().pt(px(4.)).child(crate::screens::dialog_button("ssh-ok", "OK", true, Some(focus), cx, |this, cx| {
             this.ssh_info = false;
             cx.notify();
@@ -868,11 +869,6 @@ fn create_account(installer: &Installer, account: &Account, ready: bool, cx: &mu
                         .gap(px(8.))
                         .child(div().min_w(px(0.)).text_size(px(14.)).line_height(px(20.)).text_color(c(SUBTITLE)).child(if installer.flow.resuming {
                             "The install continues where it stopped once you've entered your account again."
-                        } else if cfg!(target_os = "macos") && !ready {
-                            // 11.9: macOS holds a USB device it hasn't seen
-                            // back until the user allows it, and the install
-                            // system is one.
-                            orchard_flow::for_device("Your iPad is getting ready in the meantime. If your Mac asks to allow an accessory, click Allow.")
                         } else {
                             orchard_flow::for_device("Your iPad is getting ready in the meantime.")
                         }))
@@ -883,7 +879,12 @@ fn create_account(installer: &Installer, account: &Account, ready: bool, cx: &mu
                                 cx.notify();
                             })))
                         }),
-                ),
+                )
+                // 11.9: macOS holds a USB device it hasn't seen back until
+                // the user allows it, and the install system is one.
+                .when(cfg!(target_os = "macos") && !ready && !installer.flow.resuming, |d| {
+                    d.child(div().w_full().text_size(px(13.)).line_height(px(19.)).text_color(c(AMBER)).child(orchard_flow::ALLOW_ACCESSORY))
+                }),
         )
         .child(form)
         .child(ssh_row(account, cx))
@@ -1035,7 +1036,7 @@ fn installing(percent: u8, shown: f32, streamed: bool, since: Instant) -> Div {
 
 /// 3.5: the system is starting.
 /// 12.3, and 12.3b once the system said it is ready: only the title changes.
-fn starting(took: Option<std::time::Duration>, ready: bool, ssh_user: Option<&str>, cx: &mut Context<Installer>) -> Div {
+fn starting(took: Option<std::time::Duration>, ready: bool, ssh: Option<String>, cx: &mut Context<Installer>) -> Div {
     // Tighter than column(): the title with its time, then two short sections.
     let section = || div().w(px(342.)).flex().flex_col().gap(px(10.));
     div()
@@ -1058,7 +1059,7 @@ fn starting(took: Option<std::time::Duration>, ready: bool, ssh_user: Option<&st
                 .child(heading("Starting it again later"))
                 .child({
                     // "Orchard" in the accent: the app to open.
-                    let text_35 = orchard_flow::for_device(&format!("After a restart your iPad starts iPadOS as usual. To start {}, open the Orchard app on this computer and connect your iPad.", sys())).to_owned();
+                    let text_35 = orchard_flow::for_device(&format!("Your iPad starts iPadOS again after a restart. To get back to {}, open the new Orchard app on this computer and plug in your iPad.", sys())).to_owned();
                     let at = text_35.find("Orchard").unwrap();
                     let blue = gpui::HighlightStyle { color: Some(c(BLUE)), ..Default::default() };
                     div()
@@ -1070,11 +1071,20 @@ fn starting(took: Option<std::time::Duration>, ready: bool, ssh_user: Option<&st
                 })
                 .children(launcher_line()),
         )
-        .children(ssh_user.map(|user| {
-            section()
-                .child(heading("Signing in from this computer"))
-                .child(div().font_family(MONO).text_size(px(13.)).text_color(c(SUBTITLE)).child(format!("ssh {user}@{USB_ADDRESS}")))
-        }))
+        // The started system's USB network is a new accessory to macOS: it
+        // asks while this screen shows. Under the sign-in, which needs it.
+        .children({
+            let allow = cfg!(target_os = "macos").then(|| div().w_full().text_size(px(13.)).line_height(px(19.)).text_color(c(AMBER)).child(orchard_flow::ALLOW_ACCESSORY));
+            match ssh {
+                Some(ssh) => Some(
+                    section()
+                        .child(heading("Signing in from this computer"))
+                        .child(div().font_family(MONO).text_size(px(13.)).text_color(c(SUBTITLE)).child(ssh))
+                        .children(allow),
+                ),
+                None => allow.map(|allow| section().child(allow)),
+            }
+        })
         .child(actions().pt(px(8.)).child(primary("done", "Done", 18., 9., Event::Continue, cx)))
 }
 
@@ -1091,13 +1101,14 @@ pub(crate) fn gradient_text(text: &str) -> gpui::StyledText {
     gpui::StyledText::new(text.to_owned()).with_highlights(runs)
 }
 
-/// Where the installer put Orchard, or why it couldn't (every error shows).
+/// Orchard while the installer still sets it up, or why it couldn't (every
+/// error shows). Once it is in place the paragraph above says all: "the new
+/// Orchard app".
 fn launcher_line() -> Option<Div> {
-    let line = |text: String, color: u32| div().w(px(342.)).font_family(MONO).text_size(px(13.)).line_height(px(19.)).text_color(c(color)).child(text);
+    let line = |text: String, color: u32| div().w_full().text_size(px(14.)).line_height(px(21.)).text_color(c(color)).child(text);
     match crate::LAUNCHER_SETUP.lock().unwrap().clone() {
         None if crate::STAMP.get().and_then(|s| s.as_ref()).and_then(|s| s.launcher_here()).is_some() => Some(line("Setting up Orchard…".into(), SUBTITLE)),
-        None => None,
-        Some(Ok(at)) => Some(line(format!("Orchard is in {at}"), SUBTITLE)),
+        None | Some(Ok(_)) => None,
         Some(Err(e)) => Some(line(format!("Orchard couldn't be set up: {e}"), RED)),
     }
 }
@@ -1300,8 +1311,8 @@ pub fn text_column(installer: &mut Installer, cx: &mut Context<Installer>) -> Op
         }
         State::Starting { .. } => {
             let took = crate::install_took();
-            let user = installer.username.clone();
-            starting(took, installer.flow.system_ready, installer.ssh_chosen.then_some(user.as_ref()), cx).into_any_element()
+            let ssh = installer.ssh_chosen.then(|| orchard_flow::ssh_command(&installer.username, installer.flow.ssh_name.as_deref()));
+            starting(took, installer.flow.system_ready, ssh, cx).into_any_element()
         }
         _ => return None,
     })

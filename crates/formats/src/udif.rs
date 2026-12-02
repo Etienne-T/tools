@@ -15,7 +15,9 @@ pub struct Trailer {
     pub data_end: u64,
     pub metadata_offset: u64,
     pub metadata_len: u64,
-    /// Size of the disk the image describes.
+    /// Size of the disk the image describes; 0 where the trailer leaves it
+    /// out (older images, such as checkra1n 0.12.4's), and the block map
+    /// gives it ([`Map::disk_size`]).
     pub disk_size: u64,
 }
 
@@ -44,11 +46,7 @@ impl Trailer {
                 .checked_mul(SECTOR)
                 .ok_or(Error("UDIF disk size overflow"))?,
         };
-        if t.data_end == 0
-            || t.data_end > t.metadata_offset
-            || t.metadata_len == 0
-            || t.disk_size == 0
-        {
+        if t.data_end == 0 || t.data_end > t.metadata_offset || t.metadata_len == 0 {
             return Err(Error("UDIF trailer layout is inconsistent"));
         }
         Ok(t)
@@ -61,6 +59,7 @@ pub enum Kind {
     Raw,
     Zlib,
     Lzfse,
+    Bzip2,
 }
 
 /// A run of disk bytes and where its data is in the file.
@@ -93,6 +92,9 @@ pub struct Partition {
 pub struct Map {
     pub partitions: Vec<Partition>,
     pub chunks: Vec<Chunk>,
+    /// Size of the disk: the trailer's, or the end of the last partition
+    /// where the trailer leaves it out.
+    pub disk_size: u64,
 }
 
 /// Reads the block map from the XML metadata and checks it against the trailer.
@@ -111,6 +113,7 @@ pub fn map(xml: &[u8], trailer: &Trailer) -> Result<Map> {
     let mut map = Map {
         partitions: Vec::new(),
         chunks: Vec::new(),
+        disk_size: trailer.disk_size,
     };
     for entry in entries {
         let entry = entry
@@ -130,6 +133,10 @@ pub fn map(xml: &[u8], trailer: &Trailer) -> Result<Map> {
     map.chunks.sort_by_key(|c| c.start);
     if map.chunks.is_empty() || map.chunks.windows(2).any(|w| w[0].end > w[1].start) {
         return Err(Error("UDIF chunks are missing or overlap"));
+    }
+    if map.disk_size == 0 {
+        let end = map.partitions.iter().map(|p| p.first_sector + p.sectors).max().unwrap_or(0);
+        map.disk_size = end.checked_mul(SECTOR).ok_or(Error("UDIF disk size overflow"))?;
     }
     Ok(map)
 }
@@ -160,7 +167,7 @@ fn partition(
             .checked_add(sectors)
             .ok_or(Error("UDIF sector overflow"))?,
     )?;
-    if sectors == 0 || part_end > trailer.disk_size {
+    if sectors == 0 || (trailer.disk_size != 0 && part_end > trailer.disk_size) {
         return Err(Error("UDIF partition lies outside the disk"));
     }
     for i in 0..runs {
@@ -169,6 +176,7 @@ fn partition(
             0 | 2 => Kind::Zero,
             1 => Kind::Raw,
             0x8000_0005 => Kind::Zlib,
+            0x8000_0006 => Kind::Bzip2,
             0x8000_0007 => Kind::Lzfse,
             // A comment, not data.
             0x7fff_fffe => continue,
@@ -190,7 +198,7 @@ fn partition(
         let consistent = match kind {
             Kind::Zero => len == 0,
             Kind::Raw => len == end - start,
-            Kind::Zlib | Kind::Lzfse => len > 0,
+            Kind::Zlib | Kind::Lzfse | Kind::Bzip2 => len > 0,
         };
         if start == end || start < part_start || end > part_end || !consistent {
             return Err(Error(
@@ -215,12 +223,28 @@ fn partition(
     })
 }
 
+/// One bzip2 stream that must produce exactly `expected` bytes.
+fn bzip2_decode(input: &[u8], expected: usize) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let mut out = Vec::with_capacity(expected);
+    // One spare byte shows whether the stream would have produced more.
+    bzip2::read::BzDecoder::new(input)
+        .take(expected as u64 + 1)
+        .read_to_end(&mut out)
+        .map_err(|_| Error("corrupt bzip2 stream"))?;
+    if out.len() != expected {
+        return Err(Error("bzip2 stream has the wrong size"));
+    }
+    Ok(out)
+}
+
 /// Decodes a compressed chunk's data.
 pub fn decode(chunk: &Chunk, data: &[u8]) -> Result<Vec<u8>> {
     let size = usize::try_from(chunk.disk_len()).map_err(|_| Error("UDIF chunk too large"))?;
     match chunk.kind {
         Kind::Zlib => zlib::decode(data, size),
         Kind::Lzfse => lzfse::decode(data, size),
+        Kind::Bzip2 => bzip2_decode(data, size),
         Kind::Zero | Kind::Raw => Err(Error("UDIF chunk is not compressed")),
     }
 }
@@ -240,7 +264,7 @@ pub fn read(image: &[u8]) -> Result<Vec<u8>> {
         return Err(Error("UDIF data fork checksum mismatch"));
     }
     let map = map(xml, &trailer)?;
-    let size = usize::try_from(trailer.disk_size).map_err(|_| Error("UDIF disk too large"))?;
+    let size = usize::try_from(map.disk_size).map_err(|_| Error("UDIF disk too large"))?;
     let mut disk = vec![0u8; size];
     for chunk in &map.chunks {
         let (start, stop) = (chunk.start as usize, chunk.end as usize);
@@ -248,7 +272,7 @@ pub fn read(image: &[u8]) -> Result<Vec<u8>> {
         match chunk.kind {
             Kind::Zero => {}
             Kind::Raw => disk[start..stop].copy_from_slice(data()),
-            Kind::Zlib | Kind::Lzfse => disk[start..stop].copy_from_slice(&decode(chunk, data())?),
+            Kind::Zlib | Kind::Lzfse | Kind::Bzip2 => disk[start..stop].copy_from_slice(&decode(chunk, data())?),
         }
     }
     // Partition checksums: CRC32 over the data of every non-zero run.
@@ -436,6 +460,20 @@ fn be64(b: &[u8], at: usize) -> u64 {
 mod write_tests {
     use super::*;
 
+    /// UDBZ images (checkra1n 0.12.4's DMG) store bzip2 chunks.
+    #[test]
+    fn bzip2_chunks_decode_to_exactly_their_size() {
+        use std::io::Write;
+        let data: Vec<u8> = (0..70_000u32).map(|i| (i % 251) as u8).collect();
+        let mut e = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::best());
+        e.write_all(&data).unwrap();
+        let packed = e.finish().unwrap();
+        assert_eq!(bzip2_decode(&packed, data.len()).unwrap(), data);
+        assert!(bzip2_decode(&packed, data.len() - 1).is_err(), "more than the chunk holds");
+        assert!(bzip2_decode(&packed, data.len() + 1).is_err(), "less than the chunk holds");
+        assert!(bzip2_decode(&packed[..packed.len() / 2], data.len()).is_err());
+    }
+
     #[test]
     fn written_images_read_back_with_their_checksums() {
         let mut disk = vec![0u8; 5 << 20];
@@ -447,5 +485,17 @@ mod write_tests {
         let mut broken = image.clone();
         broken[10] ^= 1;
         assert!(read(&broken).is_err());
+    }
+
+    /// Older images (checkra1n 0.12.4's) leave the trailer's sector count
+    /// at 0: the disk then ends where its last partition does.
+    #[test]
+    fn a_trailer_without_a_sector_count_takes_the_disk_size_from_the_map() {
+        let mut disk = vec![0u8; 1 << 20];
+        disk[4096] = 5;
+        let mut image = write(&disk, &WriteOptions { name: "whole disk (Apple_HFS : 0)", segment_id: [7; 16] }).unwrap();
+        let koly = image.len() - TRAILER;
+        image[koly + 492..koly + 500].copy_from_slice(&0u64.to_be_bytes());
+        assert_eq!(read(&image).unwrap(), disk);
     }
 }
