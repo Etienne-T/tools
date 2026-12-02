@@ -19,6 +19,15 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
   XR's audio codec from the IPSW (`cs42l75-clp@1`, from
   `Firmware/N841_CallanFirmware.im4p`): without it the XR's speakers stay
   silent under Linux.
+- The 32-bit boards (iPad 2, iPad mini, iPad 3, iPad 4, iPhone 5) start
+  from kDFU, which their jailbroken iOS enters with kloader: `run`,
+  `install` and `launch` take a board the data lists with the `kdfu` entry
+  in DFU mode without a mark as ready, as they take a Pico's checkm8, and
+  then start it by the same `ibss` route as every other board (patched iBSS
+  and iBEC, Apple's device tree, m1n1's 32-bit build, `bootx`). The device
+  tree now goes decrypted where its key is known, which an iBEC started from
+  kDFU needs; a DFU mode that turns out to be the untouched boot ROM is said
+  so instead of a timeout.
 
 ### Installer and launcher
 

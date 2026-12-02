@@ -52,11 +52,15 @@ status 5.
 
 ## The 32-bit boards
 
-On the A5 boards (iPad mini, iPad 2) the `ibss` route is the one there is,
-and no tool of ours enters their boot ROM. The device has to be in DFU mode
-with a boot ROM that checkm8 from a Raspberry Pi Pico entered (it shows as
-`pwned checkm8` in `devices`), or in kDFU mode from a jailbroken iOS. From
-there:
+On the 32-bit boards (A5 to A6X: iPad 2, iPad mini, iPad 3, iPad 4,
+iPhone 5) the `ibss` route is the same as on every other board: Apple's iBSS
+and iBEC, patched, then m1n1, then Linux. Only the way in differs, as no tool
+of ours enters their boot ROM. The device has to be in DFU mode with a boot
+ROM that checkm8 from a Raspberry Pi Pico entered (it shows as `pwned
+checkm8` in `devices`), or in kDFU mode, which a jailbroken iOS enters with
+kloader. kDFU looks like DFU mode without a mark; a board the data lists
+with the `kdfu` entry (`[boot] entries` in its `device.toml`) is taken to
+be in it. From there:
 
 ```sh
 orchard run
@@ -65,10 +69,14 @@ orchard run --kernel zImage --dtb board.dtb --initramfs initramfs.cpio.gz
 ```
 
 Apple's iBSS and iBEC are sent patched, the iBEC takes Apple's device tree
-and m1n1's 32-bit build as its kernel, and `bootx` starts it. The 32-bit
-m1n1 is Orchard's published one; `--m1n1 FILE` gives another. The firmware's keys are in
-the board data (`--keys` gives others). The kernel is a zImage and goes up
-behind m1n1; `--proxy` is not for these boards yet. Not run on a device.
+and m1n1's 32-bit build as its kernel, and `bootx` starts it. The device
+tree goes decrypted where the board data (or `--keys`) has its key: an iBEC
+started from kDFU takes nothing encrypted, as iOS has turned the device's
+key off. The 32-bit m1n1 is Orchard's published one; `--m1n1 FILE` gives
+another. The firmware's keys are in the board data (`--keys` gives others).
+The kernel is a zImage and goes up behind m1n1; `--proxy` is not for these
+boards yet. The same sequence booted Linux on an iPhone 5 from kDFU
+(OrchardLinux/m1n1#17, 2 December 2026).
 
 ### autogo
 
