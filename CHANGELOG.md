@@ -20,6 +20,15 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 ### Command line
 
+- A device stuck in recovery mode starts iOS again with one command:
+  `orchard recovery auto-boot on` switches auto-boot on, saves it and
+  restarts the device (`--no-reboot` leaves it in recovery mode;
+  `orchard recovery auto-boot off` switches it off). Where iBoot refuses to
+  save settings, as on iOS 18, it says the setting holds until the next
+  restart only and restarts the device anyway. The installer's guided run
+  into DFU mode no longer stops on that refusal either ("the device
+  rejected the request").
+
 - On Windows (WSL), orchard hands the device to WSL by itself in each of
   its modes: the first time a command, the installer or the launcher looks
   for a device, it shares every USB identity of the device with WSL through

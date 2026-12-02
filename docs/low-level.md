@@ -26,6 +26,7 @@ iBoot, in recovery mode.
 | `recovery send FILE` | uploads a file into iBoot's load buffer |
 | `recovery command "LINE"` | runs one iBoot command |
 | `recovery getenv NAME` | prints one environment variable |
+| `recovery auto-boot on\|off` | sets auto-boot and saves it (`setenv auto-boot`, `saveenv`); `on` then restarts the device, which starts iOS instead of recovery mode again (`--no-reboot` leaves it there). iOS 18's iBoot rejects `saveenv`: the setting then holds until the next restart only, and the command says so |
 
 ## pongo
 

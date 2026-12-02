@@ -364,6 +364,20 @@ pub enum RecoveryCommand {
         /// Variable name
         name: String,
     },
+    /// Set auto-boot and save it; `on` also restarts the device into iOS
+    AutoBoot {
+        /// on: start the system by itself; off: stay in recovery mode
+        state: OnOff,
+        /// With `on`: don't restart the device
+        #[arg(long)]
+        no_reboot: bool,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum OnOff {
+    On,
+    Off,
 }
 
 #[derive(Subcommand)]
