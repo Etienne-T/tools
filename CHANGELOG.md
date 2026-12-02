@@ -87,6 +87,11 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
   for this, as `orchard resize --checkra1n` does too; the 0.1337.3 used so
   far booted iOS without them. On an Apple silicon Mac this checkra1n needs
   Rosetta, and the run says so when it is missing.
+- The start of a device in m1n1 mode no longer fails with "no serial port
+  for the device" on macOS when the host has not published the port yet
+  (seen as `ChainFailed("opening the m1n1 proxy: …")` a fraction of a
+  second after the device re-enumerates): the port is looked for again
+  for a few seconds before the run gives up.
 
 ## [0.3.13] - 2026-12-02
 
