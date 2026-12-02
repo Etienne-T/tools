@@ -52,6 +52,8 @@ enum Step {
     },
     Vxd,
     AgxG9p,
+    /// A11 GPU firmware, laid out as the A10's.
+    AgxG10p,
     /// A9 GPU firmware, the one C0 image the driver knows.
     AgxG5p,
     /// A8 GPU firmware and its border colour table; the recipe's hash picks
@@ -231,6 +233,9 @@ fn run(
             }
             Step::AgxG9p => {
                 kernelcache::agx_g9p(&Kernelcache::new(kernel(kernels, first, &data)?)?)?.to_vec()
+            }
+            Step::AgxG10p => {
+                kernelcache::agx_g10p(&Kernelcache::new(kernel(kernels, first, &data)?)?)?.to_vec()
             }
             Step::AgxG5p => {
                 let image =
@@ -531,6 +536,7 @@ fn parse(raw: &catalog::Step, recipe: &Recipe) -> Result<Option<Step>> {
         ),
         "vxd-firmware-from-kernelcache@1" => (Step::Vxd, &[]),
         "agx-g9p-firmware-from-kernelcache@1" => (Step::AgxG9p, &[]),
+        "agx-g10p-firmware-from-kernelcache@1" => (Step::AgxG10p, &[]),
         "agx-g5p-ldr-from-kernelcache@1" => (Step::AgxG5p, &[]),
         "agx-g4p-ldr-from-kernelcache@1" => (Step::AgxG4pLdr, &[]),
         "agx-g4p-border-from-kernelcache@1" => (Step::AgxG4pBorder, &[]),
@@ -651,22 +657,33 @@ mod tests {
     }
 
     #[test]
-    fn gpu_firmware_step_is_supported_without_parameters() {
-        let recipe = recipe(
-            &[("kernelcache", b"kernel")],
-            vec![output(
-                "lib/firmware/apple/gfx-t8010.bin",
-                b"gpu",
-                vec![step(
-                    "agx-g9p-firmware-from-kernelcache@1",
-                    Some("kernelcache"),
-                    &[],
-                )],
-            )],
-        );
-        let plan = Plan::new(&recipe).unwrap();
-        assert!(plan.unsupported.is_empty());
-        assert_eq!(plan.build[0].1, [Step::AgxG9p]);
+    fn gpu_firmware_steps_are_supported_without_parameters() {
+        let steps = [
+            ("agx-g9p-firmware-from-kernelcache@1", "t8010", Step::AgxG9p),
+            (
+                "agx-g10p-firmware-from-kernelcache@1",
+                "t8015",
+                Step::AgxG10p,
+            ),
+        ];
+        for (name, chip, built) in steps {
+            let plan_of = |params: &[(&str, &str)]| {
+                let recipe = recipe(
+                    &[("kernelcache", b"kernel")],
+                    vec![output(
+                        &format!("lib/firmware/apple/gfx-{chip}.bin"),
+                        b"gpu",
+                        vec![step(name, Some("kernelcache"), params)],
+                    )],
+                );
+                Plan::new(&recipe).map(|plan| {
+                    assert!(plan.unsupported.is_empty());
+                    plan.build[0].1.clone()
+                })
+            };
+            assert_eq!(plan_of(&[]).unwrap(), [built]);
+            assert_eq!(plan_of(&[("x", "1")]).unwrap_err().code, Code::Format);
+        }
     }
 
     #[test]
