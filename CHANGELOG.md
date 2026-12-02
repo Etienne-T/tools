@@ -29,6 +29,9 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
   into DFU mode no longer stops on that refusal either ("the device
   rejected the request").
 
+- Boot and firmware data can take an archive member from another pinned
+  restore image, as the A12's GPU firmware from iOS 17.1.1 for an iBoot from
+  18.7.10 needs.
 - On Windows (WSL), orchard hands the device to WSL by itself in each of
   its modes: the first time a command, the installer or the launcher looks
   for a device, it shares every USB identity of the device with WSL through
