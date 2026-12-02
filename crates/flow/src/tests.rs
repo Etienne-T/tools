@@ -532,6 +532,43 @@ fn dopamine_needs_ios_running_the_installer_leaves_recovery_but_not_dfu() {
 }
 
 #[test]
+fn dopamine_chosen_after_palera1n_failed_leaves_the_round_into_dfu() {
+    let app = App::Installer;
+    let ipad = on(ipad6(), "15.8.6");
+    let palera1n_failed = |flow: Flow| {
+        // palera1n by default: into DFU mode, its start, and iPadOS again.
+        let (flow, _) = step(app, flow, seen(ipad.clone(), UsbMode::Normal));
+        let (flow, _) = step(app, flow, Event::Continue);
+        let (flow, _) = step(app, flow, dfu(ipad6()));
+        assert_eq!(kind(app, &flow.state), ScreenKind::WaitingForIpados);
+        let (flow, _) = step(app, flow, Event::ChainFailed("it restarted normally instead".into()));
+        let (flow, _) = step(app, flow, seen(ipad.clone(), UsbMode::Normal));
+        assert!(matches!(flow.state, State::DfuAgain { why: Again::RetryPrepare, .. }));
+        flow
+    };
+    let dopamine = Options { helper: Some(Helper::Dopamine), ..Options::default() };
+    // Another choice there changes nothing yet.
+    let flow = palera1n_failed(Flow::new());
+    let (flow, e) = step(app, flow, Event::SetOptions(Options { helper: Some(Helper::Checkra1n), ..Options::default() }));
+    assert!(e.is_empty() && matches!(flow.state, State::DfuAgain { .. }));
+    // Dopamine: found again as it is (iPadOS), and Continue takes the app.
+    let (flow, e) = step(app, palera1n_failed(Flow::new()), Event::SetOptions(dopamine.clone()));
+    assert!(e.is_empty() && flow.start_problem.is_none());
+    assert!(matches!(&flow.state, State::Found { mode: UsbMode::Normal, restart: false, .. }));
+    let (flow, e) = step(app, flow, Event::Continue);
+    assert_eq!(e, vec![Effect::InstallHelper(ipad.id.clone())]);
+    assert_eq!(kind(app, &flow.state), ScreenKind::HelperInstalling);
+    // Already in recovery mode: the installer restarts it for the app.
+    let (flow, _) = step(app, palera1n_failed(Flow::new()), recovery(ipad6()));
+    let (flow, _) = step(app, flow, Event::SetOptions(dopamine.clone()));
+    assert!(matches!(&flow.state, State::Found { mode: UsbMode::Recovery, .. }));
+    let (flow, e) = step(app, flow, Event::Continue);
+    assert_eq!(e, vec![Effect::PrepareRecovery(ipad.id.clone()), Effect::RestartFromRecovery(ipad.id.clone())]);
+    // The choice stays through Start over.
+    assert_eq!(flow.options, dopamine);
+}
+
+#[test]
 fn a_version_dopamine_does_not_take_is_caught_once_ios_tells_it() {
     let app = App::Installer;
     let found = update(app, State::start(), recovery(xr())).0;

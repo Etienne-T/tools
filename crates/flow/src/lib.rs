@@ -908,9 +908,16 @@ fn step_inner(app: App, mut flow: Flow, event: Event) -> (Flow, Vec<Effect>) {
             flow.welcome = false;
             return (flow, out);
         }
-        Event::SetOptions(options) => {
-            flow.options = options;
-            return (flow, out);
+        Event::SetOptions(ref options) => {
+            flow.options = options.clone();
+            // Dopamine, chosen during a round into DFU mode for the split,
+            // ends that round (update_plain); any other choice waits for
+            // the next step.
+            let leaves_round = matches!(&flow.state, State::DfuAgain { device, why: Again::Prepare | Again::RetryPrepare, .. }
+                if rules::helper(&flow.options, device) == Some(Helper::Dopamine));
+            if !leaves_round {
+                return (flow, out);
+            }
         }
         // The tools of what was chosen, in place of the ones fetched for
         // what was in effect before (the same ones are there at once).
@@ -1558,6 +1565,14 @@ fn update_plain(app: App, ctx: &Ctx, state: State, event: Event) -> (State, Vec<
         (_, E::SplitRunning { device, omarchy_gb }) => (S::Splitting { device, omarchy_gb, link: Link::Lost, reopened: true }, none()),
 
         // ---- A round into DFU mode ----
+        // Dopamine chosen in its Options (palera1n's start didn't work, say):
+        // the helper app needs iOS, not DFU mode. The device is found again
+        // as it is, and Continue takes the app.
+        (S::DfuAgain { device, why: Again::Prepare | Again::RetryPrepare, .. }, E::SetOptions(_))
+            if rules::helper(&ctx.options, &device) == Some(Helper::Dopamine) =>
+        {
+            start_over(device, ctx.at)
+        }
         (S::DfuAgain { device: d, why, .. }, E::Attached { device, mode: UsbMode::Dfu }) if d.id == device.id => reached_dfu(app, ctx, carried(&d, device), why),
         // Pwned DFU mode starts an install or a system, never the helper.
         (S::DfuAgain { device: d, why, .. }, E::Attached { device, mode: UsbMode::PwnedDfu })
