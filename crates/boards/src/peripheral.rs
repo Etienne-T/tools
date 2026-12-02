@@ -36,6 +36,9 @@ enum Step {
         nvram: String,
     },
     Im4pPayload,
+    /// A gzip file, inflated: the A10 camera ISP's firmware is one in the
+    /// system volume.
+    Gunzip,
     /// The CS42L75 codec's speaker protection firmware, from the IM4P
     /// payload of `<board>_CallanFirmware.im4p`.
     Cs42l75Clp,
@@ -281,9 +284,31 @@ fn run(
                 }
                 payload.to_vec()
             }
+            Step::Gunzip => gunzip(&data, MAX_FILE)?,
         };
     }
     Ok(data)
+}
+
+/// The contents of a gzip file, every member of it as gzip(1) gives them, up
+/// to `limit` bytes. Each member's CRC and length are checked.
+fn gunzip(data: &[u8], limit: u64) -> Result<Vec<u8>> {
+    use std::io::Read;
+    if !data.starts_with(&[0x1f, 0x8b]) {
+        return Err(Error::new(Code::Format, "not a gzip file"));
+    }
+    let mut out = Vec::new();
+    flate2::read::MultiGzDecoder::new(data)
+        .take(limit + 1)
+        .read_to_end(&mut out)
+        .map_err(|e| Error::new(Code::Format, format!("gzip: {e}")))?;
+    if out.len() as u64 > limit {
+        return Err(Error::new(
+            Code::Format,
+            format!("gzip file inflates to more than {limit} bytes"),
+        ));
+    }
+    Ok(out)
 }
 
 fn touch(data: &[u8], profile: &str, kind: &Touch) -> Result<Vec<u8>> {
@@ -504,6 +529,7 @@ fn parse(raw: &catalog::Step, recipe: &Recipe) -> Result<Option<Step>> {
             &["build"],
         ),
         "im4p-payload@1" => (Step::Im4pPayload, &[]),
+        "gunzip@1" => (Step::Gunzip, &[]),
         "cs42l75-clp@1" => (Step::Cs42l75Clp, &[]),
         "smartio-from-kernelcache@1" => (
             Step::Smartio {
@@ -859,6 +885,65 @@ mod tests {
         assert_eq!(parse(&plain, &recipe).unwrap(), Some(Step::Cs42l75Clp));
         let extra = step("cs42l75-clp@1", Some("callan"), &[("profile", "P,1")]);
         assert!(parse(&extra, &recipe).is_err());
+    }
+
+    fn gzip(data: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(data).unwrap();
+        gz.finish().unwrap()
+    }
+
+    #[test]
+    fn gunzip_inflates_whole_members_within_the_limit() {
+        let packed = gzip(b"isp firmware");
+        assert_eq!(gunzip(&packed, 64).unwrap(), b"isp firmware");
+        let two = [gzip(b"isp "), gzip(b"firmware")].concat();
+        assert_eq!(gunzip(&two, 64).unwrap(), b"isp firmware");
+        assert_eq!(gunzip(b"isp firmware", 64).unwrap_err().code, Code::Format);
+        let cut = &packed[..packed.len() - 4];
+        assert_eq!(gunzip(cut, 64).unwrap_err().code, Code::Format);
+        let mut corrupt = packed.clone();
+        let crc = corrupt.len() - 8;
+        corrupt[crc] ^= 1;
+        assert_eq!(gunzip(&corrupt, 64).unwrap_err().code, Code::Format);
+        assert_eq!(gunzip(&packed, 11).unwrap_err().code, Code::Format);
+        assert_eq!(gunzip(&packed, 12).unwrap(), b"isp firmware");
+    }
+
+    #[test]
+    fn the_gunzip_step_takes_no_parameters() {
+        let recipe = recipe(&[("isp.bin.gz", b"x")], vec![]);
+        let plain = step("gunzip@1", Some("isp.bin.gz"), &[]);
+        assert_eq!(parse(&plain, &recipe).unwrap(), Some(Step::Gunzip));
+        let extra = step("gunzip@1", Some("isp.bin.gz"), &[("level", "9")]);
+        assert!(parse(&extra, &recipe).is_err());
+    }
+
+    #[test]
+    fn builds_from_a_gzipped_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(&dir.path().join("cache"))).unwrap();
+        let packed = gzip(b"isp firmware");
+        store.put(&Key::Sha256(sha256(&packed)), &packed).unwrap();
+        let recipe = recipe(
+            &[("isp.bin.gz", &packed)],
+            vec![output(
+                "lib/firmware/apple/isp.bin",
+                b"isp firmware",
+                vec![step("gunzip@1", Some("isp.bin.gz"), &[])],
+            )],
+        );
+        let board = board(dir.path());
+        let root = dir.path().join("out");
+        Plan::new(&recipe)
+            .unwrap()
+            .build(&mut Inputs::new(&store, &board, &recipe), &root)
+            .unwrap();
+        assert_eq!(
+            std::fs::read(root.join("lib/firmware/apple/isp.bin")).unwrap(),
+            b"isp firmware"
+        );
     }
 
     #[test]
