@@ -9,6 +9,7 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 ## [Unreleased]
 
+
 ### Installer and launcher
 
 - Installing the helper app with an Apple ID (xtool, on Linux and on a Mac
@@ -30,6 +31,16 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
   built again. What was tried as the nightly is what ships. One command
   installs the nightly command line and graphical installer with Omarchy A
   (docs/install.md, "A preview of the next release").
+- The installer's last screen says in one plain sentence how to get back to
+  the system later, with the new Orchard app, instead of an extra line saying
+  where Orchard is.
+- The installer shows the device's own short name to sign in with
+  (`ssh ipad`), and on a Mac a yellow hint to allow the accessory, now also
+  on the end screen, where the started system asks for it again.
+- When checkra1n's start fails on Linux for an A7 device, the installer and
+  `orchard resize --checkra1n` say under the error that checkra1n's Linux
+  build doesn't support A7 devices officially and that this step can be run
+  from a Mac while the rest of the install works from Linux.
 
 ### Command line
 
@@ -65,19 +76,6 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
   tree now goes decrypted where its key is known, which an iBEC started from
   kDFU needs; a DFU mode that turns out to be the untouched boot ROM is said
   so instead of a timeout.
-
-### Installer and launcher
-
-- The installer's last screen says in one plain sentence how to get back to
-  the system later, with the new Orchard app, instead of an extra line saying
-  where Orchard is.
-- The installer shows the device's own short name to sign in with
-  (`ssh ipad`), and on a Mac a yellow hint to allow the accessory, now also
-  on the end screen, where the started system asks for it again.
-- When checkra1n's start fails on Linux for an A7 device, the installer and
-  `orchard resize --checkra1n` say under the error that checkra1n's Linux
-  build doesn't support A7 devices officially and that this step can be run
-  from a Mac while the rest of the install works from Linux.
 
 ## [0.3.14] - 2026-12-02
 
