@@ -37,6 +37,10 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
   tree now goes decrypted where its key is known, which an iBEC started from
   kDFU needs; a DFU mode that turns out to be the untouched boot ROM is said
   so instead of a timeout.
+- Firmware recipes can take the A10 video encoder's firmware from the
+  AppleAVE2 kext in a kernelcache (`ave2-firmware-from-kernelcache@1`),
+  for hardware H.264 and HEVC encoding on the iPhone 7 and 7 Plus and the
+  iPads 6 and 7.
 
 ### Installer and launcher
 

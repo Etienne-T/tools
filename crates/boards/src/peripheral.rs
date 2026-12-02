@@ -51,6 +51,9 @@ enum Step {
         section: String,
     },
     Vxd,
+    /// A10 video encoder firmware: the AVE2 image of AppleAVE2 whose hash is
+    /// the output's.
+    Ave2,
     AgxG9p,
     /// A9 GPU firmware, the one C0 image the driver knows.
     AgxG5p,
@@ -229,6 +232,11 @@ fn run(
             Step::Vxd => {
                 kernelcache::vxd(&Kernelcache::new(kernel(kernels, first, &data)?)?)?.to_vec()
             }
+            Step::Ave2 => pinned(
+                output,
+                kernelcache::ave2_images(&Kernelcache::new(kernel(kernels, first, &data)?)?)?,
+                "video encoder firmware",
+            )?,
             Step::AgxG9p => {
                 kernelcache::agx_g9p(&Kernelcache::new(kernel(kernels, first, &data)?)?)?.to_vec()
             }
@@ -530,6 +538,7 @@ fn parse(raw: &catalog::Step, recipe: &Recipe) -> Result<Option<Step>> {
             &["bundle", "section", "segment"],
         ),
         "vxd-firmware-from-kernelcache@1" => (Step::Vxd, &[]),
+        "ave2-firmware-from-kernelcache@1" => (Step::Ave2, &[]),
         "agx-g9p-firmware-from-kernelcache@1" => (Step::AgxG9p, &[]),
         "agx-g5p-ldr-from-kernelcache@1" => (Step::AgxG5p, &[]),
         "agx-g4p-ldr-from-kernelcache@1" => (Step::AgxG4pLdr, &[]),
@@ -667,6 +676,19 @@ mod tests {
         let plan = Plan::new(&recipe).unwrap();
         assert!(plan.unsupported.is_empty());
         assert_eq!(plan.build[0].1, [Step::AgxG9p]);
+    }
+
+    #[test]
+    fn the_video_encoder_step_takes_no_parameters() {
+        let recipe = recipe(&[("kernelcache", b"kernel")], vec![]);
+        let plain = step("ave2-firmware-from-kernelcache@1", Some("kernelcache"), &[]);
+        assert_eq!(parse(&plain, &recipe).unwrap(), Some(Step::Ave2));
+        let extra = step(
+            "ave2-firmware-from-kernelcache@1",
+            Some("kernelcache"),
+            &[("chip", "rhea")],
+        );
+        assert!(parse(&extra, &recipe).is_err());
     }
 
     #[test]
