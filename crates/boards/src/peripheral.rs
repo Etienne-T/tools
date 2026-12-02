@@ -670,6 +670,38 @@ mod tests {
     }
 
     #[test]
+    fn smartio_step_takes_a_known_kext() {
+        let plan_of = |kext: &str| {
+            let recipe = recipe(
+                &[("kernelcache", b"kernel")],
+                vec![output(
+                    "lib/firmware/apple/smartio.bin",
+                    b"fw",
+                    vec![step(
+                        "smartio-from-kernelcache@2",
+                        Some("kernelcache"),
+                        &[("kext", kext)],
+                    )],
+                )],
+            );
+            Plan::new(&recipe).map(|plan| plan.build[0].1.clone())
+        };
+        for kext in kernelcache::SMARTIO_KEXTS {
+            assert_eq!(
+                plan_of(kext).unwrap(),
+                [Step::Smartio {
+                    kext: (*kext).into()
+                }]
+            );
+        }
+        assert!(kernelcache::SMARTIO_KEXTS.contains(&"com.apple.driver.AppleT8015SmartIO"));
+        assert_eq!(
+            plan_of("com.apple.driver.Other").unwrap_err().code,
+            Code::Format
+        );
+    }
+
+    #[test]
     fn kext_section_step_takes_bundle_segment_and_section() {
         let params = [
             ("bundle", "com.example.firmware"),
