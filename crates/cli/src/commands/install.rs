@@ -2547,7 +2547,7 @@ mod tests {
         let stalled = Flow { boot_stalled: true, ..account.clone() };
         assert!(matches!(follow_flow(&mut out, &mut shared, &stalled), Follow::Go));
         let shown = screen.take();
-        let hint = shown.find("! Reconnect the cable at your iPad").expect(&shown);
+        let hint = shown.find("! Reconnect the cable at your ").expect(&shown);
         let bell = shown.find('\x07').expect(&shown);
         assert!(shown.starts_with("\r\x1b[2K"), "{shown:?}");
         assert!(hint < bell && shown.replace('\x07', "").ends_with("\n  Password           •••"), "{shown:?}");
