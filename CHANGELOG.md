@@ -9,6 +9,8 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 ## [Unreleased]
 
+## [0.3.16] - 2026-12-03
+
 ### Installer and launcher
 
 - The erase confirmation accepts yes reliably again: an Esc or arrow key
