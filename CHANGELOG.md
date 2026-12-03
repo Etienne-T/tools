@@ -9,6 +9,12 @@ is on main, the release is published with that section as its notes (AGENTS.md, 
 
 ## [Unreleased]
 
+### Installer and launcher
+
+- The erase confirmation accepts yes reliably again: an Esc or arrow key
+  pressed before it no longer turns "yes" into a refusal. Typing the next
+  password or PIN right after Enter no longer loses its first keys.
+
 ## [0.3.15] - 2026-12-03
 
 
