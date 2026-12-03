@@ -702,7 +702,9 @@ impl<O: Observer> Driver<O> {
                     }
                     Err(e) => {
                         self.observer.problem(&format!("usb: {e}"));
-                        flow = self.feed(flow, Event::UsbAccessDenied);
+                        if usb_access::current_user_uses_usb_rule() {
+                            flow = self.feed(flow, Event::UsbAccessDenied);
+                        }
                     }
                 }
             }
