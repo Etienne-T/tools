@@ -547,7 +547,7 @@ fn erase_consent(out: &mut Out, layout: &Layout, yes: bool, title: &str, intro: 
         return true;
     }
     match out.term.ask(vec![s("  I have a backup and approve these changes. Type ", FG), s("yes", BLUE), s(": ", FG)], false) {
-        Some(t) if t == "yes" => true,
+        Some(t) if t.trim() == "yes" => true,
         Some(_) => {
             out.fail("Not approved; nothing was changed");
             false
@@ -2160,6 +2160,8 @@ fn ask(out: &mut Out, prompt: Vec<Span>, secret: bool, follow: &mut Option<&mut 
     let Some(follow) = follow.as_mut().filter(|_| out.term.tty) else {
         return Ok(out.term.ask(prompt, secret));
     };
+    // Key mode off first: the reader puts back the mode it found.
+    out.term.keys(false);
     let Some(keys) = KeyReader::start() else {
         return Ok(out.term.ask(prompt, secret));
     };
@@ -2169,7 +2171,8 @@ fn ask(out: &mut Out, prompt: Vec<Span>, secret: bool, follow: &mut Option<&mut 
             Typed::Byte(byte) if out.term.prompt_key(byte) => break Ok(()),
             // The terminal gone: what was typed, as a line read to its end.
             Typed::Gone => break Ok(()),
-            Typed::Byte(_) | Typed::Nothing => {}
+            Typed::Nothing => out.term.prompt_pause(),
+            Typed::Byte(_) => {}
         }
         match follow(out) {
             Follow::Go => {}
