@@ -1911,8 +1911,9 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
                     }
                     // The name this device gets for plain ssh, where it is certain already.
                     let ssh_name = flow.state.device().and_then(|d| orchard_runtime::ssh_config::coming_for(&handle.executor, d));
-                    // The device starts meanwhile: in a terminal, without the
-                    // files' answers, what it says shows above the questions.
+                    // The device starts meanwhile: in a terminal, what it says
+                    // shows above every question still asked (one a file
+                    // answered isn't asked).
                     let mut follow = |out: &mut Out| loop {
                         match rx.try_recv() {
                             Ok(next) => {
@@ -1926,7 +1927,7 @@ pub fn install(global: &Global, args: &InstallArgs) -> ExitCode {
                             Err(TryRecvError::Disconnected) => return Follow::Exit(finish(out, Exit::Failed, "driver", "the installer stopped")),
                         }
                     };
-                    let following = out.term.tty && args.password_file.is_none() && args.pin_file.is_none();
+                    let following = out.term.tty;
                     let asked = make_account(&mut out, &user, password.clone(), pin.clone().filter(|_| wants_pin), wants_pin, ssh_name.as_deref(), args, following.then_some(&mut follow as &mut dyn FnMut(&mut Out) -> Follow));
                     let account = match asked {
                         Ok(account) => account,
