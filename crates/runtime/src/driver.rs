@@ -702,7 +702,9 @@ impl<O: Observer> Driver<O> {
                     }
                     Err(e) => {
                         self.observer.problem(&format!("usb: {e}"));
-                        if usb_access::current_user_uses_usb_rule() {
+                        // Linux under root has no rule of its own to offer;
+                        // every other host keeps asking as before.
+                        if !cfg!(target_os = "linux") || usb_access::current_user_uses_usb_rule() {
                             flow = self.feed(flow, Event::UsbAccessDenied);
                         }
                     }

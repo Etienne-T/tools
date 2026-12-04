@@ -111,7 +111,7 @@ fn script(file: &Path) -> String {
 /// Installs the rule, asking for the administrator password: pkexec in a
 /// desktop session, else sudo in the terminal.
 pub fn request() -> Result<()> {
-    if !current_user_uses_usb_rule() {
+    if cfg!(target_os = "linux") && !current_user_uses_usb_rule() {
         return Ok(());
     }
     let text = rules(&group()?)?;
